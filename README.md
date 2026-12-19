@@ -9,11 +9,11 @@ A RESTful API server mod for Kitten Space Agency that enables remote control via
 1. **Download the latest release** from the [Releases page](https://github.com/[your-repo]/KittenRemoteControl/releases)
 2. **Extract the ZIP file** to your game's mod directory:
    ```
-   <Game Directory>/mods/KittenRemoteControl/
+   <Game Directory>/Content/KittenRemoteControl/
    ```
    Example:
    ```
-   C:\Program Files\Kitten Space Agency\mods\KittenRemoteControl\
+   C:\Program Files\Kitten Space Agency\Content\KittenRemoteControl\
    ```
 3. **Launch the game** - StarMap mod loader will automatically load the mod
 4. **Check the console** for the message: "Remote Control REST Server started successfully on http://localhost:8080"
@@ -28,7 +28,7 @@ If you want to build from source:
    ```bash
    dotnet build -c Release
    ```
-4. Copy the contents of `bin/Release/net9.0/` to your game's mod directory
+4. Deploy the build to `<Game Directory>/Content/KittenRemoteControl/` with `./deploy.sh Release "/path/to/Kitten Space Agency"`.
 
 ### Verification
 
@@ -691,7 +691,23 @@ dotnet build -c Release
 ```
 
 ### Deployment
-The DLL is built to `bin/Release/net9.0/KittenRemoteControl.dll` and can be copied to the game's mod directory along with Grapevine dependencies.
+Copy the locally installed KSA assembly into the project references before building:
+
+```bash
+./copy-ksa-dll.sh
+```
+
+This copies `/home/marcus/.bin/ksa/KSA.dll` to `KSA_dlls/KSA.dll`. Then deploy the selected build configuration and its dependencies:
+
+```bash
+./deploy.sh Debug "/path/to/Kitten Space Agency"
+# Or deploy a Release build:
+./deploy.sh Release "/path/to/Kitten Space Agency"
+```
+
+The deploy script copies the built DLLs, optional `.deps.json`, and `mod.toml` to `<Game Directory>/Content/KittenRemoteControl/`. It excludes KSA/Brutal game assemblies and the Harmony and StarMap assemblies supplied by the loader. Existing files in the destination are left in place. Set `KSA_GAME_DIR` to provide the game directory instead of the second argument.
+
+StarMap also requires the mod to be enabled in the game's mod manifest; enable it there separately if it is not already enabled. The deploy script does not edit the game manifest.
 
 ## Features
 
