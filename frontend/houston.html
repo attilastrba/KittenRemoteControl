@@ -13,11 +13,65 @@
   </header>
 
   <div class="config">
-    <label>Host <input id="host" value="localhost" spellcheck="false"></label>
-    <label>Port <input id="port" class="small" value="8085"></label>
-    <label>Rate(ms) <input id="rate" class="small" value="500"></label>
+    <label>Host <input id="host" value="localhost" spellcheck="false" autocomplete="off"></label>
+    <label>Datalink port <input id="port" class="small" type="number" min="1" max="65535" value="8085"></label>
+    <label>KSA REST port <input id="restPort" class="small" type="number" min="1" max="65535" value="8080"></label>
+    <label>Rate (ms) <input id="rate" class="small" type="number" min="100" max="5000" value="500"></label>
     <div class="status" id="status"><span class="dot"></span><span id="statusText">OFFLINE</span></div>
   </div>
+
+  <section class="panel controls" aria-labelledby="controlsTitle">
+    <h2 id="controlsTitle">Vessel controls</h2>
+    <p class="warning">Commands affect the currently controlled vessel. Verify the craft before sending; staging can ignite or release hardware.</p>
+    <div class="throttle-row">
+      <label for="throttleInput">Throttle</label>
+      <input id="throttleInput" type="range" min="0" max="1" step="0.01" value="0" disabled>
+      <output id="throttleValue" for="throttleInput">0%</output>
+      <button id="setThrottleButton" type="button" disabled>Set throttle</button>
+    </div>
+    <div class="button-row">
+      <button id="engineOnButton" type="button" disabled>Engine on</button>
+      <button id="engineOffButton" type="button" disabled>Engine off</button>
+      <button id="stageButton" class="danger" type="button" disabled>Stage next</button>
+    </div>
+    <div class="autopilot-grid">
+      <label for="referenceFrameSelect">Reference frame</label>
+      <select id="referenceFrameSelect" disabled></select>
+      <button id="setReferenceFrameButton" type="button" disabled>Set frame</button>
+
+      <label for="attitudeModeSelect">Attitude mode</label>
+      <select id="attitudeModeSelect" disabled></select>
+      <button id="setAttitudeModeButton" type="button" disabled>Set mode</button>
+
+      <label for="attitudeTrackTargetSelect">Orientation</label>
+      <select id="attitudeTrackTargetSelect" disabled></select>
+      <button id="setAttitudeTrackTargetButton" type="button" disabled>Set orientation</button>
+
+      <label for="stabilizationSelect">Stabilization</label>
+      <select id="stabilizationSelect" disabled>
+        <option value="true">Enabled</option>
+        <option value="false">Disabled</option>
+      </select>
+      <button id="setStabilizationButton" type="button" disabled>Set stabilization</button>
+    </div>
+    <div class="button-row">
+      <button id="refreshAutopilotButton" type="button">Refresh autopilot state</button>
+    </div>
+    <p id="commandStatus" class="message" role="status" aria-live="polite">Controls unavailable until vessel state is confirmed.</p>
+  </section>
+
+  <section class="panel diagnostics" aria-labelledby="diagnosticsTitle">
+    <h2 id="diagnosticsTitle">Vessel diagnostics</h2>
+    <p id="diagnosticsStatus" class="message" role="status" aria-live="polite">Waiting for Telemachus…</p>
+    <dl class="diagnostic-grid">
+      <div><dt>Throttle</dt><dd id="telemetryThrottle">Unavailable</dd></div>
+      <div><dt>Engine</dt><dd id="telemetryEngine">Unavailable</dd></div>
+      <div><dt>Orbital speed</dt><dd id="orbitalSpeed">Unavailable</dd></div>
+      <div><dt>Propellant mass</dt><dd id="propellantMass">Unavailable</dd></div>
+      <div><dt>Total mass</dt><dd id="totalMass">Unavailable</dd></div>
+    </dl>
+    <p class="units">Telemetry uses Telemachus; speed is in m/s and mass in kg. Propellant mass is not exposed by the KSA binding.</p>
+  </section>
 
   <div class="stack">
     <div class="gauge"><span class="screw-l"></span><span class="screw-r"></span>
