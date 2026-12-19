@@ -17,12 +17,13 @@ jobs:
       - name: Run regression checks without game stubs
         shell: pwsh
         run: dotnet run --project tests/RegressionTests.csproj --configuration Release
-      # KSA assemblies are proprietary and are not available on hosted runners.
-      # Build locally against real installed assemblies, then commit the refreshed
-      # prebuilt runtime and its source fingerprint. Never publish a stub build.
-      - name: Verify prebuilt source and file hashes, package and test
+      # Hosted runners do not have proprietary KSA, StarMap, or Harmony assemblies.
+      # Build and package with repository stubs for CI validation only. Release
+      # packages built for users must still be produced with build-package.ps1
+      # against installed game and loader assemblies.
+      - name: Build, package and test with repository stubs
         shell: pwsh
-        run: ./package-release.ps1
+        run: ./build-ci-package.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: KittenRemoteControl-release

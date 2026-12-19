@@ -17,6 +17,10 @@ namespace KSA
         public static double CurrentAltitudeKm { get; set; }
     }
 
+    public class Mod
+    {
+    }
+
     public class Vehicle
     {
         public Orbit? Orbit { get; set; }
@@ -40,6 +44,26 @@ namespace KSA
 
         public void SetNavBallFrame(VehicleReferenceFrame frame) { /* noop in stub */ }
         public void SetStabilization(bool on) { /* noop in stub */ }
+        public bool IsStabilizationOn() => FlightComputer.AttitudeMode == FlightComputerAttitudeMode.Auto;
+
+        // Real KSA: the flight-computer GUI calls SetEnum with a boxed enum to apply a selection.
+        // Using it (instead of poking fields directly) keeps the autopilot state consistent.
+        public void SetEnum(object value)
+        {
+            switch (value)
+            {
+                case VehicleReferenceFrame frame:
+                    FlightComputer.RateHold(frame);
+                    _navBallData.Frame = frame;
+                    break;
+                case FlightComputerAttitudeMode mode:
+                    FlightComputer.AttitudeMode = mode;
+                    break;
+                case FlightComputerAttitudeTrackTarget target:
+                    FlightComputer.TrackTarget(target);
+                    break;
+            }
+        }
     }
 
     public class Orbit
@@ -84,15 +108,48 @@ namespace KSA
 
     public class FlightComputer
     {
-        // Real KSA: a public FIELD (not a property).
+        // Real KSA: public FIELDS (not properties).
         public FlightComputerAttitudeMode AttitudeMode;
-        public void RateHold(VehicleReferenceFrame frame) { /* noop */ }
+        public FlightComputerAttitudeTrackTarget AttitudeTrackTarget;
+        public void RateHold(VehicleReferenceFrame frame) { AttitudeMode = FlightComputerAttitudeMode.Auto; }
+        public void TrackTarget(FlightComputerAttitudeTrackTarget target)
+        {
+            AttitudeMode = FlightComputerAttitudeMode.Auto;
+            AttitudeTrackTarget = target;
+        }
     }
 
     public enum FlightComputerAttitudeMode
     {
         Manual = 0,
         Auto = 1,
+    }
+
+    // "Attitude Track" / orientation selection in the KSA flight computer. Values mirror KSA.dll.
+    public enum FlightComputerAttitudeTrackTarget
+    {
+        None = 0,
+        Custom = 1,
+        Forward = 2,
+        Backward = 3,
+        Up = 4,
+        Down = 5,
+        Ahead = 6,
+        Behind = 7,
+        RadialOut = 8,
+        RadialIn = 9,
+        Prograde = 10,
+        Retrograde = 11,
+        Normal = 12,
+        AntiNormal = 13,
+        Outward = 14,
+        Inward = 15,
+        PositiveDv = 16,
+        NegativeDv = 17,
+        Toward = 18,
+        Away = 19,
+        Antivel = 20,
+        Align = 21,
     }
 
     // Real KSA: a struct; Frame and Altitude are public fields.
