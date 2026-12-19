@@ -32,10 +32,11 @@ namespace KittenRemoteControl
                 var data = new List<KeyValuePair<string, string>>();
                 bool asInt = false;
                 int precision = -1; // -1 = unset => values returned raw/unrounded
+                TelemachusInputScale? globalScale = null;
 
                 // Reserved globals (_int/_precision/_scale) come from the GET query only.
                 if (!string.IsNullOrEmpty(req.RawQuery))
-                    ParseQuery(req.RawQuery, data, ref asInt, ref precision);
+                    ParseQuery(req.RawQuery, data, ref asInt, ref precision, ref globalScale);
 
                 // POST body: JSON object mapping label -> apiString (no globals here).
                 if (!string.IsNullOrWhiteSpace(req.Body) && req.Body.TrimStart().StartsWith("{"))
@@ -44,28 +45,44 @@ namespace KittenRemoteControl
                 var results = new Dictionary<string, object?>();
                 foreach (var kv in data)
                 {
-                    var value = Evaluate(kv.Value);
+                    var value = Evaluate(kv.Value, globalScale, req.CancellationToken);
                     results[kv.Key] = FormatValue(value, asInt, precision);
                 }
 
                 return Json(results);
             }
+            catch (OperationCanceledException ex)
+            {
+                return Json(new Dictionary<string, object?> { ["error"] = ex.Message }, 503);
+            }
+            catch (FormatException ex)
+            {
+                return Json(new Dictionary<string, object?> { ["error"] = ex.Message }, 400);
+            }
+            catch (JsonException ex)
+            {
+                return Json(new Dictionary<string, object?> { ["error"] = ex.Message }, 400);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return Json(new Dictionary<string, object?> { ["error"] = ex.Message }, 409);
+            }
             catch (Exception ex)
             {
                 // The client requires valid JSON starting with '{' to detect a live connection.
-                return Json(new Dictionary<string, object?> { ["error"] = ex.Message });
+                return Json(new Dictionary<string, object?> { ["error"] = ex.Message }, 500);
             }
         }
 
-        private static HttpResponse Json(object body) => new()
+        private static HttpResponse Json(object body, int statusCode = 200) => new()
         {
-            StatusCode = 200,
+            StatusCode = statusCode,
             ContentType = "application/json",
             Body = JsonSerializer.Serialize(body)
         };
 
         private static void ParseQuery(string query, List<KeyValuePair<string, string>> data,
-            ref bool asInt, ref int precision)
+            ref bool asInt, ref int precision, ref TelemachusInputScale? globalScale)
         {
             foreach (var part in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
             {
@@ -76,9 +93,15 @@ namespace KittenRemoteControl
 
                 switch (label)
                 {
-                    case "_int": asInt = string.Equals(api, "true", StringComparison.OrdinalIgnoreCase); break;
-                    case "_precision": int.TryParse(api, NumberStyles.Integer, CultureInfo.InvariantCulture, out precision); break;
-                    case "_scale": break; // global scale not implemented (pipe |scale: is)
+                    case "_int":
+                        if (!bool.TryParse(api, out asInt))
+                            throw new FormatException("_int must be true or false");
+                        break;
+                    case "_precision":
+                        if (!int.TryParse(api, NumberStyles.Integer, CultureInfo.InvariantCulture, out precision) || precision is < 0 or > 15)
+                            throw new FormatException("_precision must be between 0 and 15");
+                        break;
+                    case "_scale": globalScale = TelemachusInputScale.Parse(api); break;
                     default:
                         if (!label.StartsWith("_")) data.Add(new(label, api));
                         break;
@@ -100,55 +123,51 @@ namespace KittenRemoteControl
         }
 
         /// <summary>Parse "name[args]|scale:min,max" and dispatch to a KSA getter/command.</summary>
-        private object Evaluate(string api)
+        private object Evaluate(string api, TelemachusInputScale? globalScale, CancellationToken cancellationToken)
         {
             if (string.IsNullOrWhiteSpace(api)) return -1;
 
-            // Trailing pipe modifier, e.g. |scale:0,1023
-            double? scaleMin = null, scaleMax = null;
             var core = api;
             var pipe = api.IndexOf('|');
+            var scale = globalScale;
             if (pipe >= 0)
             {
                 core = api[..pipe];
                 var mod = api[(pipe + 1)..];
-                if (mod.StartsWith("scale:"))
-                {
-                    var mm = mod["scale:".Length..].Split(',');
-                    if (mm.Length == 2 &&
-                        double.TryParse(mm[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var mn) &&
-                        double.TryParse(mm[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var mx))
-                    {
-                        scaleMin = mn; scaleMax = mx;
-                    }
-                }
+                if (!mod.StartsWith("scale:", StringComparison.Ordinal))
+                    throw new FormatException($"Unsupported Telemachus modifier '{mod}'");
+                scale = TelemachusInputScale.Parse(mod["scale:".Length..]);
             }
 
             // name + [args]. Empty brackets "[]" yield a single empty-string arg (Telemachus quirk).
             var name = core;
             var args = Array.Empty<string>();
             var lb = core.IndexOf('[');
-            if (lb >= 0 && core.EndsWith("]"))
+            if (lb >= 0)
             {
+                if (!core.EndsWith("]", StringComparison.Ordinal))
+                    throw new FormatException("Malformed Telemachus argument list");
                 name = core[..lb];
                 var inner = core[(lb + 1)..^1];
                 args = inner.Split(','); // "" -> [""], matching Telemachus
             }
-
-            // Input scaling: map the first numeric arg from [min,max] to [0,1].
-            if (scaleMin.HasValue && args.Length >= 1 &&
-                double.TryParse(args[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var rawArg))
+            else if (core.Contains(']'))
             {
-                var span = scaleMax!.Value - scaleMin.Value;
-                var scaled = Math.Abs(span) > double.Epsilon ? (rawArg - scaleMin.Value) / span : rawArg;
-                args = (string[])args.Clone();
-                args[0] = scaled.ToString("R", CultureInfo.InvariantCulture);
+                throw new FormatException("Malformed Telemachus argument list");
             }
 
-            return Dispatch(name, args);
+            // Input scaling: map the first numeric arg from [min,max] to [0,1].
+            if (scale.HasValue && args.Length >= 1 &&
+                double.TryParse(args[0], NumberStyles.Float, CultureInfo.InvariantCulture, out _))
+            {
+                args = (string[])args.Clone();
+                args[0] = scale.Value.Apply(args[0]).ToString("R", CultureInfo.InvariantCulture);
+            }
+
+            return Dispatch(name, args, cancellationToken);
         }
 
-        private object Dispatch(string name, string[] args)
+        private object Dispatch(string name, string[] args, CancellationToken cancellationToken)
         {
             switch (name)
             {
@@ -171,14 +190,16 @@ namespace KittenRemoteControl
                 case "o.PeR": { var o = Program.ControlledVehicle?.Orbit; return o == null ? -1 : o.Periapsis; }  // periapsis radius (m)
 
                 case "f.stage": // fire the next stage (KSA: activate next sequence)
-                    // Marshalled to the main thread; running it on the HTTP thread races the sim
-                    // and wedges the game after the first stage.
-                    MainThreadDispatcher.Enqueue(() =>
-                    {
-                        var v = Program.ControlledVehicle;
-                        v?.Parts.SequenceList.ActivateNextSequence(v);
-                    });
+                {
+                    if (args.Length != 0)
+                        throw new FormatException("f.stage does not accept arguments");
+                    var targetVehicle = Program.ControlledVehicle;
+                    if (targetVehicle == null)
+                        throw new InvalidOperationException("No vehicle controlled");
+                    ControlCommandExecutor.Execute(targetVehicle, () => Program.ControlledVehicle,
+                        () => targetVehicle.Parts.SequenceList.ActivateNextSequence(targetVehicle), cancellationToken);
                     return 0;
+                }
 
                 // Delta-v (m/s), computed by KSA per stage and in total.
                 case "dv.totalDVActual":
@@ -186,27 +207,43 @@ namespace KittenRemoteControl
                     var v = Program.ControlledVehicle;
                     return v == null ? -1 : (double)v.Parts.PerformanceSequences.TotalDeltaV;
                 }
-                case "dv.stageDVActual":    return StageDeltaV().current;   // active stage delta-v now (m/s)
-                case "dv.stageMaxDVActual": return StageDeltaV().max;       // active stage delta-v at ignition (m/s)
+                case "dv.stageDVActual":    return args.Length == 0 ? StageDeltaV().current : -1;
+                case "dv.stageMaxDVActual": return args.Length == 0 ? StageDeltaV().max : -1;
 
                 // Not a stock Telemachus key, but follows the same action-group toggle convention
                 // (no arg -> toggle, [true]/[false] -> set). Turns the engine on/off.
                 case "f.engine":
                 {
-                    var parsed = args.Length >= 1 ? ParseBool(args[0]) : null;
-                    var target = parsed ?? !ManualControlHelper.GetManualControlValue<bool>("EngineOn");
-                    try { ManualControlHelper.SetManualControlValue("EngineOn", target); } catch { }
+                    if (args.Length > 1)
+                        throw new FormatException("f.engine accepts at most one argument");
+                    var parsed = args.Length == 0 ? null : ParseBool(args[0]);
+                    if (args.Length == 1 && parsed == null)
+                        throw new FormatException("f.engine argument must be true, false, 1, or 0");
+                    var targetVehicle = Program.ControlledVehicle;
+                    if (targetVehicle == null)
+                        throw new InvalidOperationException("No vehicle controlled");
+                    ControlCommandExecutor.Execute(targetVehicle, () => Program.ControlledVehicle, () =>
+                    {
+                        var target = parsed ?? !ManualControlHelper.GetManualControlValue<bool>("EngineOn");
+                        ManualControlHelper.SetManualControlValue("EngineOn", target);
+                    }, cancellationToken);
                     return 0;
                 }
 
                 case "f.setThrottle":
                 {
-                    var t = args.Length >= 1 &&
-                            double.TryParse(args[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var v)
-                        ? v : 0.0;
+                    if (args.Length != 1 ||
+                        !double.TryParse(args[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var t) ||
+                        !double.IsFinite(t))
+                        throw new FormatException("f.setThrottle requires one finite numeric argument");
                     t = Math.Clamp(t, 0.0, 1.0);
-                    try { ManualControlHelper.SetManualControlValue("EngineThrottle", (float)t); }
-                    catch { /* no vehicle etc. — still acknowledge the command */ }
+                    var targetVehicle = Program.ControlledVehicle;
+                    if (targetVehicle == null)
+                        throw new InvalidOperationException("No vehicle controlled");
+                    ControlCommandExecutor.Execute(targetVehicle, () => Program.ControlledVehicle, () =>
+                    {
+                        ManualControlHelper.SetManualControlValue("EngineThrottle", (float)t);
+                    }, cancellationToken);
                     return 0; // action success
                 }
 
@@ -233,9 +270,8 @@ namespace KittenRemoteControl
 
         internal static void ResetDeltaV() => DeltaVTracker.Reset();
 
-        // Active-stage delta-v (m/s): current = the firing stage's delta-v now; max = its delta-v at
-        // ignition (peak since this stage became current, reset when the current stage changes). Gives
-        // a stable "full" reference so a client can compute remaining fraction = current / max.
+        // Active-stage delta-v (m/s): max is the highest value observed while this stage remains
+        // identifiable; it is not necessarily the ignition value if polling started during a burn.
         private static (double current, double max) StageDeltaV()
         {
             var vehicle = Program.ControlledVehicle;
@@ -247,19 +283,14 @@ namespace KittenRemoteControl
             return DeltaVTracker.Update(vehicle, idx, current);
         }
 
-        // Index of the "current" stage in the performance list: the one currently firing (max thrust);
-        // when nothing is burning, the stage with the most delta-v remaining. -1 if the list is empty.
+        // Index of the "current" stage in the performance list: the one currently firing (max thrust).
+        // The current stage is unknown while idle because KSA does not expose a reliable current index.
         // (SequenceList.ActiveSequence pointed at a spent/idle stage, so we detect by thrust instead.)
         private static int CurrentStageIndex(System.ReadOnlySpan<SequencePerformance> span)
         {
-            int firing = -1; float bestThrust = 0f;
-            int biggest = -1; float bestDv = -1f;
-            for (var i = 0; i < span.Length; i++)
-            {
-                if (span[i].Thrust > bestThrust) { bestThrust = span[i].Thrust; firing = i; }
-                if (span[i].DeltaV > bestDv) { bestDv = span[i].DeltaV; biggest = i; }
-            }
-            return firing >= 0 ? firing : biggest;
+            var thrusts = new double[span.Length];
+            for (var i = 0; i < span.Length; i++) thrusts[i] = span[i].Thrust;
+            return TelemachusStageSelection.CurrentFiringStage(thrusts);
         }
 
         // Parse a Telemachus-style boolean arg: true/false (any case) or 1/0. null if unparseable.

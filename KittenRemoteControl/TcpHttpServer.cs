@@ -1,6 +1,7 @@
 using System.IO;
 using System.Net;          // IPAddress — lives in System.Net.Primitives, which resolves fine.
 using System.Reflection;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 
@@ -17,6 +18,7 @@ namespace KittenRemoteControl
         public string RawQuery { get; init; } = "";
         public string Body { get; init; } = "";
         public Dictionary<string, string> Headers { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+        public CancellationToken CancellationToken { get; init; }
     }
 
     /// <summary>
@@ -46,7 +48,11 @@ namespace KittenRemoteControl
     /// </summary>
     public sealed class TcpHttpServer : IDisposable
     {
+        private const int MaxHeaderBytes = 32 * 1024;
+        private const int MaxBodyBytes = 1024 * 1024;
         private readonly int _port;
+        private readonly IPAddress _bindAddress;
+        private readonly HashSet<string> _allowedOrigins;
         private readonly Dictionary<string, Func<HttpRequest, HttpResponse>> _routes =
             new(StringComparer.OrdinalIgnoreCase);
         private CancellationTokenSource? _cts;
@@ -64,15 +70,24 @@ namespace KittenRemoteControl
         private PropertyInfo? _taskResultProp;     // Task<TcpClient>.Result
         private MethodInfo? _getStreamMethod;      // TcpClient.GetStream()
 
-        public TcpHttpServer(int port = 8080, TimeSpan? requestTimeout = null)
+        public TcpHttpServer(int port = 8080, TimeSpan? requestTimeout = null,
+            IPAddress? bindAddress = null, IEnumerable<string>? allowedOrigins = null)
         {
             _port = port;
+            _bindAddress = bindAddress ?? IPAddress.Loopback;
+            _allowedOrigins = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (allowedOrigins != null)
+            {
+                foreach (var origin in allowedOrigins)
+                    _allowedOrigins.Add(NormalizeOrigin(origin));
+            }
             _requestTimeout = requestTimeout ?? TimeSpan.FromSeconds(15);
             if (_requestTimeout <= TimeSpan.Zero)
                 throw new ArgumentOutOfRangeException(nameof(requestTimeout));
         }
 
         public int Port => _port;
+        public IPAddress BindAddress => _bindAddress;
         public int RouteCount => _routes.Count;
 
         /// <summary>Registers a handler for a given HTTP method and exact path.</summary>
@@ -97,11 +112,7 @@ namespace KittenRemoteControl
                 var socketsAsm = Assembly.Load("System.Net.Sockets");
                 var tcpListenerType = socketsAsm.GetType("System.Net.Sockets.TcpListener", throwOnError: true)!;
 
-                // new TcpListener(IPAddress.Any, _port)
-                // NOTE: bound to IPAddress.Any (0.0.0.0) so the API is reachable from other machines on
-                // the LAN. This API has no authentication or TLS and can control the vessel, so anyone
-                // who can reach this port can command it.
-                _listener = Activator.CreateInstance(tcpListenerType, IPAddress.Any, _port)!;
+                _listener = Activator.CreateInstance(tcpListenerType, _bindAddress, _port)!;
                 _acceptMethod = tcpListenerType.GetMethod("AcceptTcpClientAsync", Type.EmptyTypes)!;
                 _stopMethod = tcpListenerType.GetMethod("Stop", Type.EmptyTypes)!;
                 tcpListenerType.GetMethod("Start", Type.EmptyTypes)!.Invoke(_listener, null);
@@ -187,7 +198,20 @@ namespace KittenRemoteControl
                     _getStreamMethod ??= client.GetType().GetMethod("GetStream", Type.EmptyTypes)!;
                     var stream = (Stream)_getStreamMethod.Invoke(client, null)!;
 
-                    var request = await ReadRequestAsync(stream, token);
+                    HttpRequest? request;
+                    try
+                    {
+                        request = await ReadRequestAsync(stream, token);
+                    }
+                    catch (HttpRequestParseException ex)
+                    {
+                        await WriteResponseAsync(stream, new HttpResponse
+                        {
+                            StatusCode = ex.StatusCode,
+                            Body = JsonSerializer.Serialize(new { error = ex.Message })
+                        }, token);
+                        return;
+                    }
                     token.ThrowIfCancellationRequested();
                     if (request == null)
                         return;
@@ -195,7 +219,21 @@ namespace KittenRemoteControl
                     ConnectionTracker.Record(RemoteIp(client), _port, $"{request.Method} {request.Path}");
 
                     HttpResponse response;
-                    if (request.Method == "OPTIONS")
+                    var origin = request.Headers.TryGetValue("Origin", out var rawOrigin)
+                        ? MatchAllowedOrigin(rawOrigin)
+                        : null;
+                    var hasOrigin = request.Headers.ContainsKey("Origin");
+                    var crossSiteWithoutOrigin = request.Headers.TryGetValue("Sec-Fetch-Site", out var fetchSite) &&
+                        string.Equals(fetchSite, "cross-site", StringComparison.OrdinalIgnoreCase) && !hasOrigin;
+                    if ((hasOrigin && origin == null) || crossSiteWithoutOrigin)
+                    {
+                        response = new HttpResponse
+                        {
+                            StatusCode = 403,
+                            Body = JsonSerializer.Serialize(new { error = "Browser origin is not allowed" })
+                        };
+                    }
+                    else if (request.Method == "OPTIONS")
                     {
                         response = new HttpResponse { StatusCode = 204, Body = "" };
                     }
@@ -223,7 +261,16 @@ namespace KittenRemoteControl
                         };
                     }
 
-                    await WriteResponseAsync(stream, response, token);
+                    if (requestCts.IsCancellationRequested && !serverToken.IsCancellationRequested)
+                    {
+                        response = new HttpResponse
+                        {
+                            StatusCode = 503,
+                            Body = JsonSerializer.Serialize(new { error = "Request timed out before completion" })
+                        };
+                    }
+                    await WriteResponseAsync(stream, response,
+                        requestCts.IsCancellationRequested ? serverToken : token, origin);
                 }
             }
             catch (Exception) when (requestCts.IsCancellationRequested)
@@ -242,6 +289,38 @@ namespace KittenRemoteControl
 
         private static Exception Unwrap(Exception ex)
             => ex is TargetInvocationException { InnerException: { } inner } ? inner : ex;
+
+        private static string NormalizeOrigin(string origin)
+        {
+            if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri) ||
+                uri.Scheme is not ("http" or "https") ||
+                uri.UserInfo.Length != 0 || uri.AbsolutePath != "/" ||
+                uri.Query.Length != 0 || uri.Fragment.Length != 0)
+                throw new ArgumentException($"Invalid allowed origin: {origin}", nameof(origin));
+
+            return uri.GetLeftPart(UriPartial.Authority);
+        }
+
+        private string? MatchAllowedOrigin(string origin)
+        {
+            try
+            {
+                var normalized = NormalizeOrigin(origin);
+                return _allowedOrigins.Contains(normalized) ? normalized : null;
+            }
+            catch (ArgumentException)
+            {
+                return null;
+            }
+        }
+
+        private sealed class HttpRequestParseException : Exception
+        {
+            public HttpRequestParseException(int statusCode, string message) : base(message)
+                => StatusCode = statusCode;
+
+            public int StatusCode { get; }
+        }
 
         // Extract the client IP from the accepted TcpClient via reflection (no System.Net.Sockets
         // token in our IL). IPEndPoint/IPAddress live in System.Net.Primitives, which resolves fine.
@@ -277,12 +356,12 @@ namespace KittenRemoteControl
                 received.AddRange(new ArraySegment<byte>(buffer, 0, read));
                 headerEnd = IndexOfDoubleCrlf(received);
 
-                if (received.Count > 1024 * 1024) // 1 MB header safety cap
-                    break;
+                if (headerEnd < 0 && received.Count > MaxHeaderBytes)
+                    throw new HttpRequestParseException(431, "Request headers are too large");
             }
 
-            if (headerEnd < 0)
-                return null;
+            if (headerEnd < 0 || headerEnd > MaxHeaderBytes)
+                throw new HttpRequestParseException(431, "Request headers are too large or incomplete");
 
             var headerText = Encoding.ASCII.GetString(received.ToArray(), 0, headerEnd);
             var lines = headerText.Split("\r\n");
@@ -290,8 +369,9 @@ namespace KittenRemoteControl
                 return null;
 
             var requestLine = lines[0].Split(' ');
-            if (requestLine.Length < 2)
-                return null;
+            if (requestLine.Length != 3 || requestLine[0].Length == 0 || requestLine[1].Length == 0 ||
+                requestLine[2] is not ("HTTP/1.0" or "HTTP/1.1"))
+                throw new HttpRequestParseException(400, "Malformed request line");
 
             var method = requestLine[0].ToUpperInvariant();
             var rawPath = requestLine[1];
@@ -303,23 +383,37 @@ namespace KittenRemoteControl
             for (var i = 1; i < lines.Length; i++)
             {
                 var colon = lines[i].IndexOf(':');
-                if (colon > 0)
-                {
-                    var key = lines[i][..colon].Trim();
-                    var value = lines[i][(colon + 1)..].Trim();
-                    headers[key] = value;
-                }
+                if (colon <= 0)
+                    throw new HttpRequestParseException(400, "Malformed request header");
+                var key = lines[i][..colon].Trim();
+                var value = lines[i][(colon + 1)..].Trim();
+                if (key.Length == 0 || !headers.TryAdd(key, value))
+                    throw new HttpRequestParseException(400, "Empty or duplicate request header");
             }
+
+            if (headers.ContainsKey("Transfer-Encoding"))
+                throw new HttpRequestParseException(400, "Transfer-Encoding is not supported");
+            if (headers.ContainsKey("Expect"))
+                throw new HttpRequestParseException(417, "Expect: 100-continue is not supported");
 
             var contentLength = 0;
             if (headers.TryGetValue("Content-Length", out var clStr))
-                int.TryParse(clStr, out contentLength);
+            {
+                if (!int.TryParse(clStr, NumberStyles.None, CultureInfo.InvariantCulture, out contentLength) || contentLength < 0)
+                    throw new HttpRequestParseException(400, "Invalid Content-Length");
+                if (contentLength > MaxBodyBytes)
+                    throw new HttpRequestParseException(413, "Request body is too large");
+            }
 
             // Body bytes already read past the header terminator.
             var bodyStart = headerEnd + 4;
             var bodyBytes = new List<byte>();
             if (received.Count > bodyStart)
+            {
+                if (received.Count - bodyStart > contentLength)
+                    throw new HttpRequestParseException(400, "Request contains bytes beyond Content-Length");
                 bodyBytes.AddRange(received.GetRange(bodyStart, received.Count - bodyStart));
+            }
 
             // Read the rest of the body up to Content-Length.
             while (bodyBytes.Count < contentLength)
@@ -327,6 +421,8 @@ namespace KittenRemoteControl
                 var read = await stream.ReadAsync(buffer, token);
                 if (read == 0)
                     return null;
+                if (bodyBytes.Count + read > contentLength)
+                    throw new HttpRequestParseException(400, "Request contains bytes beyond Content-Length");
                 bodyBytes.AddRange(new ArraySegment<byte>(buffer, 0, read));
             }
 
@@ -334,7 +430,15 @@ namespace KittenRemoteControl
                 ? Encoding.UTF8.GetString(bodyBytes.ToArray(), 0, Math.Min(contentLength, bodyBytes.Count))
                 : "";
 
-            return new HttpRequest { Method = method, Path = path, RawQuery = query, Body = body, Headers = headers };
+            return new HttpRequest
+            {
+                Method = method,
+                Path = path,
+                RawQuery = query,
+                Body = body,
+                Headers = headers,
+                CancellationToken = token
+            };
         }
 
         private static int IndexOfDoubleCrlf(List<byte> data)
@@ -348,7 +452,8 @@ namespace KittenRemoteControl
             return -1;
         }
 
-        private static async Task WriteResponseAsync(Stream stream, HttpResponse response, CancellationToken token)
+        private static async Task WriteResponseAsync(Stream stream, HttpResponse response, CancellationToken token,
+            string? allowedOrigin = null)
         {
             var bodyBytes = Encoding.UTF8.GetBytes(response.Body ?? "");
 
@@ -357,10 +462,13 @@ namespace KittenRemoteControl
                 .Append(ReasonPhrase(response.StatusCode)).Append("\r\n");
             head.Append("Content-Type: ").Append(response.ContentType).Append("; charset=utf-8\r\n");
             head.Append("Content-Length: ").Append(bodyBytes.Length).Append("\r\n");
-            // Permissive CORS so browser-based clients can call the API.
-            head.Append("Access-Control-Allow-Origin: *\r\n");
-            head.Append("Access-Control-Allow-Methods: GET, PUT, POST, OPTIONS\r\n");
-            head.Append("Access-Control-Allow-Headers: Content-Type\r\n");
+            if (allowedOrigin != null)
+            {
+                head.Append("Access-Control-Allow-Origin: ").Append(allowedOrigin).Append("\r\n");
+                head.Append("Access-Control-Allow-Methods: GET, PUT, POST, OPTIONS\r\n");
+                head.Append("Access-Control-Allow-Headers: Content-Type\r\n");
+                head.Append("Vary: Origin\r\n");
+            }
             head.Append("Connection: close\r\n");
             head.Append("\r\n");
 
@@ -376,8 +484,13 @@ namespace KittenRemoteControl
             200 => "OK",
             204 => "No Content",
             400 => "Bad Request",
+            403 => "Forbidden",
             404 => "Not Found",
+            413 => "Payload Too Large",
+            417 => "Expectation Failed",
+            431 => "Request Header Fields Too Large",
             500 => "Internal Server Error",
+            503 => "Service Unavailable",
             _ => "Status"
         };
 

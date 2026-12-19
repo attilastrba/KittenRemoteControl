@@ -46,6 +46,21 @@ namespace KittenRemoteControl
         private static HttpResponse Json(object data, int statusCode = 200)
             => new() { StatusCode = statusCode, Body = JsonSerializer.Serialize(data) };
 
+        private static HttpResponse ControlError(Exception ex)
+            => Json(new { error = ex.Message }, ex switch
+            {
+                OperationCanceledException => 503,
+                InvalidOperationException => 409,
+                FormatException or JsonException or ArgumentException => 400,
+                _ => 500
+            });
+
+        private static T ExecuteControl<T>(HttpRequest request, object vehicle, Func<T> action)
+            => ControlCommandExecutor.Execute(vehicle, () => Program.ControlledVehicle, action, request.CancellationToken);
+
+        private static void ExecuteControl(HttpRequest request, object vehicle, Action action)
+            => ExecuteControl(request, vehicle, () => { action(); return true; });
+
         // ===== Control Endpoints =====
 
         private HttpResponse GetThrottle(HttpRequest request)
@@ -65,6 +80,10 @@ namespace KittenRemoteControl
         {
             try
             {
+                var vehicle = Program.ControlledVehicle;
+                if (vehicle == null)
+                    return Json(new { error = "No vehicle controlled" }, 409);
+
                 var body = request.Body;
                 float throttle;
 
@@ -79,17 +98,17 @@ namespace KittenRemoteControl
                     throttle = float.Parse(body, NumberStyles.Float, CultureInfo.InvariantCulture);
                 }
 
-                if (throttle is < 0.0f or > 1.0f)
+                if (!float.IsFinite(throttle) || throttle is < 0.0f or > 1.0f)
                 {
                     return Json(new { error = $"Throttle must be between 0.0 and 1.0, got {throttle}" }, 400);
                 }
 
-                ManualControlHelper.SetManualControlValue("EngineThrottle", throttle);
+                ExecuteControl(request, vehicle, () => ManualControlHelper.SetManualControlValue("EngineThrottle", throttle));
                 return Json(new { success = true, throttle });
             }
             catch (Exception ex)
             {
-                return Json(new { error = ex.Message }, 400);
+                return ControlError(ex);
             }
         }
 
@@ -110,6 +129,10 @@ namespace KittenRemoteControl
         {
             try
             {
+                var vehicle = Program.ControlledVehicle;
+                if (vehicle == null)
+                    return Json(new { error = "No vehicle controlled" }, 409);
+
                 var body = request.Body;
                 bool engineOn;
 
@@ -121,15 +144,21 @@ namespace KittenRemoteControl
                 }
                 else
                 {
-                    engineOn = body.Trim() is "1" or "true" or "True";
+                    engineOn = body.Trim() switch
+                    {
+                        "1" => true,
+                        "0" => false,
+                        var value when bool.TryParse(value, out var parsed) => parsed,
+                        _ => throw new FormatException("Engine state must be true, false, 1, or 0")
+                    };
                 }
 
-                ManualControlHelper.SetManualControlValue("EngineOn", engineOn);
+                ExecuteControl(request, vehicle, () => ManualControlHelper.SetManualControlValue("EngineOn", engineOn));
                 return Json(new { success = true, engineOn });
             }
             catch (Exception ex)
             {
-                return Json(new { error = ex.Message }, 400);
+                return ControlError(ex);
             }
         }
 
@@ -160,6 +189,10 @@ namespace KittenRemoteControl
         {
             try
             {
+                var vehicle = Program.ControlledVehicle;
+                if (vehicle == null)
+                    return Json(new { error = "No vehicle controlled" }, 409);
+
                 var body = request.Body;
                 JsonElement thrusterObj;
 
@@ -180,9 +213,7 @@ namespace KittenRemoteControl
                     return Json(new { error = "Request must be a JSON object mapping thruster names to boolean/number values" }, 400);
                 }
 
-                var currentObj = ManualControlHelper.GetManualControlValue<object>("ThrusterCommandFlags");
-                var current = currentObj is ThrusterMapFlags cf ? cf : ThrusterMapFlags.None;
-                var newFlags = current;
+                var updates = new Dictionary<ThrusterMapFlags, bool>();
                 var unknownKeys = new System.Collections.Generic.List<string>();
 
                 foreach (var prop in thrusterObj.EnumerateObject())
@@ -216,7 +247,7 @@ namespace KittenRemoteControl
                         continue;
                     }
 
-                    if (on) newFlags |= flag; else newFlags &= ~flag;
+                    updates[flag] = on;
                 }
 
                 if (unknownKeys.Count > 0)
@@ -224,7 +255,18 @@ namespace KittenRemoteControl
                     return Json(new { error = "Unknown thruster keys", unknown = unknownKeys }, 400);
                 }
 
-                ManualControlHelper.SetManualControlValue("ThrusterCommandFlags", newFlags);
+                var newFlags = ExecuteControl(request, vehicle, () =>
+                {
+                    var currentObj = ManualControlHelper.GetManualControlValue<object>("ThrusterCommandFlags");
+                    var flags = currentObj is ThrusterMapFlags current ? current : ThrusterMapFlags.None;
+                    foreach (var update in updates)
+                    {
+                        if (update.Value) flags |= update.Key;
+                        else flags &= ~update.Key;
+                    }
+                    ManualControlHelper.SetManualControlValue("ThrusterCommandFlags", flags);
+                    return flags;
+                });
 
                 var thrusters = Enum.GetValues<ThrusterMapFlags>()
                     .Cast<ThrusterMapFlags>()
@@ -235,7 +277,7 @@ namespace KittenRemoteControl
             }
             catch (Exception ex)
             {
-                return Json(new { error = ex.Message }, 400);
+                return ControlError(ex);
             }
         }
 
@@ -265,7 +307,7 @@ namespace KittenRemoteControl
                 var vehicle = Program.ControlledVehicle;
                 if (vehicle == null)
                 {
-                    return Json(new { error = "No vehicle controlled" }, 400);
+                    return Json(new { error = "No vehicle controlled" }, 409);
                 }
 
                 var body = request.Body;
@@ -295,15 +337,18 @@ namespace KittenRemoteControl
                     frame = Enum.Parse<VehicleReferenceFrame>(body.Trim(), true);
                 }
 
-                vehicle.SetNavBallFrame(frame);
-                if (vehicle.FlightComputer.AttitudeMode == FlightComputerAttitudeMode.Auto)
-                    vehicle.FlightComputer.RateHold(frame);
+                ExecuteControl(request, vehicle, () =>
+                {
+                    vehicle.SetNavBallFrame(frame);
+                    if (vehicle.FlightComputer.AttitudeMode == FlightComputerAttitudeMode.Auto)
+                        vehicle.FlightComputer.RateHold(frame);
+                });
 
                 return Json(new { success = true, frame = frame.ToString(), frameId = (int)frame });
             }
             catch (Exception ex)
             {
-                return Json(new { error = ex.Message }, 400);
+                return ControlError(ex);
             }
         }
 
@@ -345,7 +390,7 @@ namespace KittenRemoteControl
                 var vehicle = Program.ControlledVehicle;
                 if (vehicle == null)
                 {
-                    return Json(new { error = "No vehicle controlled" }, 400);
+                    return Json(new { error = "No vehicle controlled" }, 409);
                 }
 
                 var body = request.Body;
@@ -375,12 +420,12 @@ namespace KittenRemoteControl
                     mode = Enum.Parse<FlightComputerAttitudeMode>(body.Trim(), true);
                 }
 
-                vehicle.FlightComputer.AttitudeMode = mode;
+                ExecuteControl(request, vehicle, () => vehicle.FlightComputer.AttitudeMode = mode);
                 return Json(new { success = true, attitudeMode = mode.ToString(), modeId = (int)mode });
             }
             catch (Exception ex)
             {
-                return Json(new { error = ex.Message }, 400);
+                return ControlError(ex);
             }
         }
 
@@ -406,7 +451,7 @@ namespace KittenRemoteControl
                 var vehicle = Program.ControlledVehicle;
                 if (vehicle == null)
                 {
-                    return Json(new { error = "No vehicle controlled" }, 400);
+                    return Json(new { error = "No vehicle controlled" }, 409);
                 }
 
                 var body = request.Body;
@@ -423,12 +468,12 @@ namespace KittenRemoteControl
                     stabilization = body.Trim() is "1" or "true" or "True";
                 }
 
-                vehicle.SetStabilization(stabilization);
+                ExecuteControl(request, vehicle, () => vehicle.SetStabilization(stabilization));
                 return Json(new { success = true, stabilization });
             }
             catch (Exception ex)
             {
-                return Json(new { error = ex.Message }, 400);
+                return ControlError(ex);
             }
         }
 

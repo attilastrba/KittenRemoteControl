@@ -1,4 +1,5 @@
 using Brutal.ImGuiApi;
+using System.Net;
 using StarMap.API;
 
 namespace KittenRemoteControl
@@ -44,8 +45,8 @@ namespace KittenRemoteControl
             var open = ImGui.Begin("Kitten Remote Control", ImGuiWindowFlags.None);
             if (open)
             {
-                ImGui.Text($"Control API : http://0.0.0.0:{Port}");
-                ImGui.Text($"Telemachus  : http://0.0.0.0:{TelemachusPort}/telemachus/datalink");
+                ImGui.Text($"Control API : http://{_httpServer?.BindAddress ?? IPAddress.Loopback}:{Port}");
+                ImGui.Text($"Telemachus  : http://{_telemachusServer?.BindAddress ?? IPAddress.Loopback}:{TelemachusPort}/telemachus/datalink");
                 ImGui.Separator();
 
                 var connections = ConnectionTracker.Snapshot();
@@ -73,20 +74,25 @@ namespace KittenRemoteControl
         public void OnFullyLoaded()
         {
             Patcher.Patch();
+            MainThreadDispatcher.StartAccepting();
 
             // Initialize the built-in TCP HTTP server.
             // We deliberately avoid HttpListener (used by Grapevine) because it relies on the
             // Windows HTTP Server API (http.sys), which is not implemented under Wine/CrossOver.
             try
             {
-                _httpServer = new TcpHttpServer(Port);
+                var bindAddress = ServerConfiguration.BindAddressFromEnvironment();
+                var allowedOrigins = ServerConfiguration.AllowedOriginsFromEnvironment();
+                if (!IPAddress.IsLoopback(bindAddress))
+                    Console.WriteLine("WARNING: LAN access is unauthenticated and unencrypted. Use only on a trusted network or VPN.");
+                _httpServer = new TcpHttpServer(Port, bindAddress: bindAddress, allowedOrigins: allowedOrigins);
 
                 var resource = new RemoteControlResource();
                 resource.RegisterRoutes(_httpServer);
 
                 _httpServer.Start();
 
-                Console.WriteLine($"Remote Control REST Server started successfully on http://localhost:{Port}");
+                Console.WriteLine($"Remote Control REST Server started on {bindAddress}:{Port}");
                 Console.WriteLine($"Registered {_httpServer.RouteCount} routes. Available endpoints:");
                 Console.WriteLine("  GET/PUT /control/throttle");
                 Console.WriteLine("  GET/PUT /control/engineOn");
@@ -111,13 +117,15 @@ namespace KittenRemoteControl
                 Console.WriteLine($"Stack trace: {ex.StackTrace}");
             }
 
-            // Telemachus-compatible datalink server (separate port, bound to all interfaces).
+            // Telemachus-compatible datalink server (separate port, same safe binding and origin policy).
             try
             {
-                _telemachusServer = new TcpHttpServer(TelemachusPort);
+                var bindAddress = ServerConfiguration.BindAddressFromEnvironment();
+                var allowedOrigins = ServerConfiguration.AllowedOriginsFromEnvironment();
+                _telemachusServer = new TcpHttpServer(TelemachusPort, bindAddress: bindAddress, allowedOrigins: allowedOrigins);
                 new TelemachusDatalink().RegisterRoutes(_telemachusServer);
                 _telemachusServer.Start();
-                Console.WriteLine($"Telemachus datalink started on http://0.0.0.0:{TelemachusPort}/telemachus/datalink");
+                Console.WriteLine($"Telemachus datalink started on {bindAddress}:{TelemachusPort}/telemachus/datalink");
             }
             catch (Exception ex)
             {
@@ -134,6 +142,7 @@ namespace KittenRemoteControl
         [StarMapUnload]
         public void Unload()
         {
+            MainThreadDispatcher.StopAccepting();
             try
             {
                 _httpServer?.Dispose();

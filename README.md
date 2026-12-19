@@ -8,9 +8,11 @@ can fly and monitor a vessel from scripts, a microcontroller, or a phone browser
 >It grew out of getting KSA's mod API reachable while running the game under **Wine/CrossOver** on macOS/Linux (where `System.Net.HttpListener` / http.sys is unavailable), so it ships a small built-in
 > `TcpListener` HTTP server instead.
 >
-> The API surface is **partial and evolving**, there is **no
-> authentication and no TLS**, and the servers bind to all interfaces (`0.0.0.0`) — anyone who can
-> reach the port can command your vessel. **Run it only on a trusted LAN.**
+> The API surface is **partial and evolving**. There is **no authentication and no TLS**; both
+> servers bind to loopback by default. Browser requests with an `Origin` header are rejected unless
+> that exact origin is configured. Enabling non-loopback access is an explicit, unauthenticated
+> compatibility option; use it only over a trusted private network or VPN, never expose these ports
+> to the public internet.
 >
 > The aim of this project is showcase what is possible for the future with hardware controllers for KSA. And I wanted to keep the API aligned so kids can use Microblocks and the same library that is being used for Telemachus/KSP: https://gitlab.com/attila.strba/microblocks-ksp-telemachus
 
@@ -40,7 +42,7 @@ Prepared prerelease: **0.1.0-borea.2**, tested with **KSA 2026.10.25.5707** and 
 
 ### Houston quick start
 
-Open the installed mod's `frontend` folder, double-click **start-houston.cmd**, and visit **http://localhost:8000/houston.html**. Keep the server window open. Use host `localhost` and datalink port `8085`. Python 3 is needed only for this optional web server.
+Serve the installed mod's `frontend` folder with **start-houston.cmd** or Python, then visit **http://localhost:8000/houston.html**. Keep the server window open. Use host `localhost` and datalink port `8085`. Python 3 is needed only for this optional web server. Configure `KRC_ALLOWED_ORIGINS=http://localhost:8000` before launching StarMap; `file://` pages and unlisted origins are rejected by design.
 
 Alternatively, run `python3 -m http.server 8000` **from the frontend folder**. Running it from the repository root serves Houston at `/frontend/houston.html` instead. Port 8000 hosts the dashboard; the mod does not host dashboard files on port 8080.
 
@@ -61,6 +63,27 @@ The versioned ZIP and SHA-256 checksum are written to `artifacts/`. It includes 
 - The TCP/Wine implementation is preserved, but Wine/CrossOver and hardware controllers were not retested in this prerelease session.
 - REST routes and response structures are retained from this branch.
 
+### Network access and browser origins
+
+The servers listen on `127.0.0.1` by default. To let a browser dashboard on this computer call the
+Telemachus endpoint, set its exact page origin before starting StarMap/Borea:
+
+```bash
+export KRC_ALLOWED_ORIGINS=http://localhost:8000
+# Start Borea/StarMap from this shell so it inherits the setting.
+```
+
+On PowerShell, use `$env:KRC_ALLOWED_ORIGINS = 'http://localhost:8000'` before launching Borea.
+Add `http://127.0.0.1:8000` as a separate comma-delimited entry if Houston is opened with that host.
+Requests from unlisted browser origins are rejected; the origin list is not authentication.
+
+To opt into remote access on a **trusted private network or VPN**, set
+`KRC_ALLOW_UNSAFE_LAN=true` and optionally `KRC_LISTEN_ADDRESS=0.0.0.0` before starting the game.
+Add Houston's exact origin to `KRC_ALLOWED_ORIGINS` (for example,
+`http://192.168.1.20:8000`). Remote non-browser clients do not send browser origins and are not
+authenticated, so firewall these ports and do not use this mode on an untrusted network or expose
+them through port forwarding.
+
 ## Telemachus datalink (proof of concept)
 
 A second HTTP server on **port 8085** exposes a single endpoint, `/telemachus/datalink`, that is
@@ -71,11 +94,14 @@ on a microcontroller — talk to KSA with **no changes**.
 - **Request:** `label=apiString` pairs, either as a **GET** query string
   (`?alt=v.altitude&ap=o.ApAkm`) or a **POST** JSON body (`{"alt":"v.altitude"}`).
 - **Response:** a flat JSON object keyed by *your* labels, e.g. `{"alt":250000,"ap":874.0}`.
-- **Reserved GET params:** `_int=true` (return integers), `_precision=N` (round to N decimals).
-- **Input scaling:** a trailing `|scale:min,max` maps the first bracket argument linearly from
-  `[min,max]` to `[0,1]` — used for throttle (`f.setThrottle[512]|scale:0,1023`).
+- **Reserved GET params:** `_int=true` (return integers), `_precision=N` (round to N decimals), and
+  `_scale=min,max` (default scale for the first numeric argument in the batch). A per-key
+  `|scale:min,max` overrides the batch scale.
+- **Input scaling example:** `?_scale=0,1023&t=f.setThrottle[512]` sets throttle to about 50%;
+  `f.setThrottle[512]|scale:0,1023` is the equivalent per-key form.
 - **Conventions:** unknown/unavailable values return `-1`; `a.version` always answers (it's the
-  connection heartbeat); commands return `0` on success.
+  connection heartbeat); commands return `0` only after successful execution. Invalid input and
+  failed commands return an HTTP error with a JSON `error` field.
 
 ### Implemented keys (so far)
 
@@ -87,15 +113,19 @@ on a microcontroller — talk to KSA with **no changes**.
 | `o.ApAkm` / `o.PeAkm` | read | Same, in **km** (non-stock convenience keys). |
 | `o.ApR` / `o.PeR` | read | Apoapsis / periapsis **radius** from the body centre (m). |
 | `dv.totalDVActual` | read | Total vessel delta-v remaining (m/s). |
-| `dv.stageDVActual` | read | Current (firing) stage delta-v remaining (m/s). |
-| `dv.stageMaxDVActual` | read | Current stage delta-v at ignition (m/s) — non-stock; a stable reference so a client can show `stage / stageMax`. |
-| `f.setThrottle[0..1]` | command | Set engine throttle (accepts `\|scale:0,1023`). |
+| `dv.stageDVActual` | read | Current firing stage delta-v remaining (m/s); `-1` while idle or when unavailable. Indexed stage requests return `-1` because KSA doesn't expose a reliable stage index. |
+| `dv.stageMaxDVActual` | read | Highest current-stage delta-v observed while the stage remains identifiable (m/s); not necessarily the ignition value. Resets on idle/unknown stage or craft change. Non-stock. |
+| `f.setThrottle[0..1]` | command | Set engine throttle; accepts `_scale` or per-key `\|scale:min,max`. |
 | `f.stage` | command | Fire the next stage. |
 | `f.engine[true\|false]` | command | Engine on/off; bare `f.engine` toggles. Non-stock, follows the Telemachus toggle convention. |
 
 Notes: the "current stage" is detected by thrust (the sequence that's actually firing), not KSA's
-active-stage index. KSA has **no KSP-style named resources** (it's a substance/chemistry sim), so
-`r.resource[...]` keys are intentionally *not* implemented; use `dv.*` and telemetry instead. Other
+active-stage index. Since KSA doesn't expose the actual ignition delta-v, `dv.stageMaxDVActual` is
+only an observed peak and may start below ignition delta-v if polling begins mid-burn. It resets
+when stage identity is unknown/idle or the controlled craft changes. A periapsis
+of exactly `-1` is ambiguous because that is also the unavailable-value sentinel. KSA has **no
+KSP-style named resources** (it's a substance/chemistry sim), so `r.resource[...]` keys are
+intentionally *not* implemented; use `dv.*` and telemetry instead. Other
 keys (orbital elements, time/warp, SAS/attitude, fly-by-wire) are researched and can be added.
 
 **Examples** — use `curl -g` so the shell doesn't try to glob `[` `]`:
@@ -107,8 +137,11 @@ curl "http://localhost:8085/telemachus/datalink?v=a.version"                    
 # telemetry (apoapsis/periapsis in km, altitude in m)
 curl "http://localhost:8085/telemachus/datalink?ap=o.ApAkm&pe=o.PeAkm&alt=v.altitude"
 
-# set throttle to ~50%
-curl -g "http://localhost:8085/telemachus/datalink?c1=f.setThrottle[0.5]"       # {"c1":0}
+# set throttle to ~50% using global batch scaling
+curl -g "http://localhost:8085/telemachus/datalink?_scale=0,1023&c1=f.setThrottle[512]" # {"c1":0}
+
+# equivalent per-command scaling
+curl -g "http://localhost:8085/telemachus/datalink?c1=f.setThrottle[512]|scale:0,1023" # {"c1":0}
 
 # stage / engine on
 curl -g "http://localhost:8085/telemachus/datalink?c1=f.stage"
@@ -128,14 +161,18 @@ reached the game.
 that polls the datalink and shows **Apoapsis / Periapsis / Altitude** on KSA-style rolling-odometer
 gauges, with a connection light, editable host/port/refresh-rate, and an astronaut-cat mascot. 🐱‍🚀
 
-**On the same machine as KSA** — just open the file in a browser:
+**On the same machine as KSA** — serve the frontend over HTTP (the API rejects `file://` origins):
 
 ```bash
-open frontend/houston.html          # macOS  (or double-click it)
+cd frontend
+python3 -m http.server 8000
+# Open http://localhost:8000/houston.html in a browser.
 ```
 
-**From a phone or another device on the LAN** — serve the `frontend` folder and browse to the host's
-IP:
+**From a phone or another device** — serving Houston is not sufficient by itself: the API binds to
+loopback by default. Remote use requires the explicit unsafe LAN setting described in [Network
+access and browser origins](#network-access-and-browser-origins), an exact origin entry for the
+dashboard host, and a trusted private network or VPN.
 
 ```bash
 cd frontend
@@ -143,10 +180,9 @@ python3 -m http.server 8000
 # then on the phone (same Wi-Fi):  http://<host-ip>:8000/houston.html
 ```
 
-When it's served over HTTP the page automatically targets the serving host for the datalink, so no
-configuration is needed on the phone. This works because the datalink binds `0.0.0.0` and sends a
-permissive CORS header. (First run on macOS may prompt to allow incoming connections for Python —
-click Allow.)
+When served over HTTP the page automatically targets the serving host for the datalink. Add that
+exact page origin (for example `http://192.168.1.20:8000`) to `KRC_ALLOWED_ORIGINS` and restart the
+game. (First run on macOS may prompt to allow incoming connections for Python — click Allow.)
 
 ## Protocol
 
@@ -753,6 +789,8 @@ Console.WriteLine(putResult);  // {"success":true,"throttle":0.5}
 All endpoints return error responses with HTTP status codes:
 - **200 OK**: Successful operation
 - **400 Bad Request**: Invalid input (e.g., value out of range, invalid enum value)
+- **409 Conflict**: No controlled vessel or the selected vessel changed before the command ran
+- **503 Service Unavailable**: A queued command was canceled during request timeout or shutdown
 - **500 Internal Server Error**: Server-side error
 
 **Error Response Format:**
@@ -787,7 +825,7 @@ For local development outside Borea, a freshly built `KittenRemoteControl.dll`, 
 - ✅ Flexible input (JSON objects or plain values)
 - ✅ Proper HTTP status codes
 - ✅ Clean and modern API design
-- ✅ Works over network (not just localhost)
+- ✅ Loopback by default; optional unauthenticated remote access requires explicit opt-in
 - ✅ Async/await for non-blocking requests
 - ✅ Thread-safe
 - ✅ Clean reflection-based access to private game structures
@@ -795,7 +833,10 @@ For local development outside Borea, a freshly built `KittenRemoteControl.dll`, 
 ## Technical Details
 
 The server uses a built-in `TcpListener`-based HTTP/1.1 server (see `TcpHttpServer.cs`):
-- Ports: 8080 (REST) and 8085 (Telemachus), bound to all interfaces
+- Ports: 8080 (REST) and 8085 (Telemachus), bound to loopback by default
+- Remote binding: requires `KRC_ALLOW_UNSAFE_LAN=true`; `KRC_LISTEN_ADDRESS` selects the address
+- Browser access: requires exact origins in the comma-delimited `KRC_ALLOWED_ORIGINS` setting
+- HTTP bodies: capped at 1 MiB; chunked transfer and `Expect: 100-continue` are rejected
 - Protocol: HTTP/1.1
 - Format: JSON (with fallback to plain text for simple values)
 - Encoding: UTF-8
