@@ -15,6 +15,7 @@
     <Compile Include="../KittenRemoteControl/NetworkServerManager.cs" Link="NetworkServerManager.cs" />
     <Compile Include="../KittenRemoteControl/TelemachusInputScale.cs" Link="TelemachusInputScale.cs" />
     <Compile Include="../KittenRemoteControl/TelemachusStageSelection.cs" Link="TelemachusStageSelection.cs" />
+    <Compile Include="../KittenRemoteControl/WebSocketSession.cs" Link="WebSocketSession.cs" />
     <Compile Include="../KittenRemoteControl/ControlCommandExecutor.cs" Link="ControlCommandExecutor.cs" />
   </ItemGroup>
 </Project>

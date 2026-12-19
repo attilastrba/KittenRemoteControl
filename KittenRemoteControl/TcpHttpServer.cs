@@ -55,6 +55,9 @@ namespace KittenRemoteControl
         private readonly HashSet<string> _allowedOrigins;
         private readonly Dictionary<string, Func<HttpRequest, HttpResponse>> _routes =
             new(StringComparer.OrdinalIgnoreCase);
+        private readonly List<PrefixRoute> _prefixRoutes = new();
+        private readonly Dictionary<string, Func<HttpRequest, WebSocketSession, CancellationToken, Task>> _webSocketRoutes =
+            new(StringComparer.OrdinalIgnoreCase);
         private CancellationTokenSource? _cts;
         private Task? _listenerTask;
         private readonly object _lifecycleGate = new();
@@ -84,7 +87,7 @@ namespace KittenRemoteControl
 
         public int Port => _port;
         public IPAddress BindAddress => _bindAddress;
-        public int RouteCount => _routes.Count;
+        public int RouteCount => _routes.Count + _prefixRoutes.Count + _webSocketRoutes.Count;
         public bool IsRunning { get { lock (_lifecycleGate) return _listenerTask != null; } }
 
         /// <summary>Registers a handler for a given HTTP method and exact path.</summary>
@@ -94,6 +97,24 @@ namespace KittenRemoteControl
         public void MapGet(string path, Func<HttpRequest, HttpResponse> handler) => Map("GET", path, handler);
         public void MapPut(string path, Func<HttpRequest, HttpResponse> handler) => Map("PUT", path, handler);
         public void MapPost(string path, Func<HttpRequest, HttpResponse> handler) => Map("POST", path, handler);
+
+        /// <summary>
+        /// Registers a prefix route. The handler receives the unmatched remainder of the path,
+        /// e.g. prefix "/api/" with request "/api/v.altitude" yields "v.altitude".
+        /// Exact routes always win; the longest matching prefix is used otherwise.
+        /// </summary>
+        public void MapPrefix(string method, string prefix, Func<HttpRequest, string, HttpResponse> handler)
+            => _prefixRoutes.Add(new(method.ToUpperInvariant(), prefix, handler));
+
+        public void MapPrefixGet(string prefix, Func<HttpRequest, string, HttpResponse> handler)
+            => MapPrefix("GET", prefix, handler);
+
+        public void MapPrefixPost(string prefix, Func<HttpRequest, string, HttpResponse> handler)
+            => MapPrefix("POST", prefix, handler);
+
+        /// <summary>Registers a WebSocket handler for an exact path.</summary>
+        public void MapWebSocket(string path, Func<HttpRequest, WebSocketSession, CancellationToken, Task> handler)
+            => _webSocketRoutes[path] = handler;
 
         /// <summary>Starts accepting connections on a background task.</summary>
         public void Start()
@@ -230,32 +251,23 @@ namespace KittenRemoteControl
                             Body = JsonSerializer.Serialize(new { error = "Browser origin is not allowed" })
                         };
                     }
+                    else if (IsWebSocketUpgrade(request) &&
+                             _webSocketRoutes.TryGetValue(request.Path, out var webSocketHandler))
+                    {
+                        // A long-lived subscription must not inherit the one-shot request timeout.
+                        requestCts.CancelAfter(Timeout.InfiniteTimeSpan);
+                        var session = new WebSocketSession(stream);
+                        await session.HandshakeAsync(request, token);
+                        await webSocketHandler(request, session, token);
+                        return;
+                    }
                     else if (request.Method == "OPTIONS")
                     {
                         response = new HttpResponse { StatusCode = 204, Body = "" };
                     }
-                    else if (_routes.TryGetValue($"{request.Method} {request.Path}", out var handler))
-                    {
-                        try
-                        {
-                            response = handler(request);
-                        }
-                        catch (Exception ex)
-                        {
-                            response = new HttpResponse
-                            {
-                                StatusCode = 500,
-                                Body = JsonSerializer.Serialize(new { error = ex.Message })
-                            };
-                        }
-                    }
                     else
                     {
-                        response = new HttpResponse
-                        {
-                            StatusCode = 404,
-                            Body = JsonSerializer.Serialize(new { error = $"No route for {request.Method} {request.Path}" })
-                        };
+                        response = Dispatch(request);
                     }
 
                     if (requestCts.IsCancellationRequested && !serverToken.IsCancellationRequested)
@@ -287,6 +299,51 @@ namespace KittenRemoteControl
         private static Exception Unwrap(Exception ex)
             => ex is TargetInvocationException { InnerException: { } inner } ? inner : ex;
 
+        private static bool IsWebSocketUpgrade(HttpRequest request)
+            => request.Method == "GET" &&
+               request.Headers.TryGetValue("Upgrade", out var upgrade) &&
+               string.Equals(upgrade, "websocket", StringComparison.OrdinalIgnoreCase);
+
+        private HttpResponse Dispatch(HttpRequest request)
+        {
+            var key = $"{request.Method} {request.Path}";
+            if (_routes.TryGetValue(key, out var exact))
+                return Invoke(() => exact(request));
+
+            PrefixRoute? match = null;
+            foreach (var route in _prefixRoutes)
+            {
+                if (route.Method != request.Method ||
+                    !request.Path.StartsWith(route.Prefix, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (match == null || route.Prefix.Length > match.Prefix.Length)
+                    match = route;
+            }
+            var selected = match;
+            if (selected != null)
+                return Invoke(() => selected.Handler(request,
+                    Uri.UnescapeDataString(request.Path[selected.Prefix.Length..])));
+
+            return new HttpResponse
+            {
+                StatusCode = 404,
+                Body = JsonSerializer.Serialize(new { error = $"No route for {request.Method} {request.Path}" })
+            };
+        }
+
+        private static HttpResponse Invoke(Func<HttpResponse> handler)
+        {
+            try { return handler(); }
+            catch (Exception ex)
+            {
+                return new HttpResponse
+                {
+                    StatusCode = 500,
+                    Body = JsonSerializer.Serialize(new { error = Unwrap(ex).Message })
+                };
+            }
+        }
+
         private string? MatchAllowedOrigin(string origin)
         {
             try
@@ -299,6 +356,9 @@ namespace KittenRemoteControl
                 return null;
             }
         }
+
+        private sealed record PrefixRoute(string Method, string Prefix,
+            Func<HttpRequest, string, HttpResponse> Handler);
 
         private sealed class HttpRequestParseException : Exception
         {

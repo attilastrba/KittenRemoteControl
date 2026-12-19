@@ -10,7 +10,7 @@ namespace KittenRemoteControl
     /// GET/POST /telemachus/datalink. Request is a set of label=apiString pairs (query string for
     /// GET, JSON object body for POST). Response is a flat JSON object {"label": value, ...}.
     ///
-    /// Implemented so far: a.version (heartbeat), v.altitude (read), f.setThrottle (command).
+    /// Implements the common HTTP and WebSocket portions of Telemachus-1 that KSA can represent.
     /// Unknown/unmapped keys return -1 so the MicroBlocks client keeps working while more keys are
     /// added. Number formatting honours the reserved GET params _int / _precision (see FormatValue).
     /// </summary>
@@ -23,6 +23,74 @@ namespace KittenRemoteControl
         {
             server.MapGet("/telemachus/datalink", Handle);
             server.MapPost("/telemachus/datalink", Handle);
+            server.MapPrefixGet("/api/", HandleApi);
+            server.MapWebSocket("/datalink", HandleWebSocketAsync);
+        }
+
+        private HttpResponse HandleApi(HttpRequest req, string key)
+        {
+            try
+            {
+                key = Uri.UnescapeDataString(key.Trim('/'));
+                if (key.Length == 0) throw new FormatException("Telemachus API key is required");
+
+                var args = GetQueryValue(req.RawQuery, "args") ?? GetApiArgument(req.RawQuery);
+                var api = args == null ? key : $"{key}[{args}]";
+                var scale = ParseScaleParameter(req.RawQuery, "scale");
+                var precision = ParseIntParameter(req.RawQuery, "precision", -1);
+                var asInt = ParseBoolParameter(req.RawQuery, "int");
+                var value = FormatValue(Evaluate(api, scale, req.CancellationToken), asInt, precision);
+                return Json(new Dictionary<string, object?> { [key] = value });
+            }
+            catch (FormatException ex) { return Json(new { error = ex.Message }, 400); }
+            catch (InvalidOperationException ex) { return Json(new { error = ex.Message }, 409); }
+            catch (OperationCanceledException ex) { return Json(new { error = ex.Message }, 503); }
+        }
+
+        private async Task HandleWebSocketAsync(HttpRequest request, WebSocketSession session,
+            CancellationToken cancellationToken)
+        {
+            var subscriptions = new HashSet<string>(StringComparer.Ordinal);
+            var rate = 500;
+            var messageTask = session.ReceiveTextAsync(cancellationToken);
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                var delayTask = Task.Delay(rate, cancellationToken);
+                var completed = await Task.WhenAny(messageTask, delayTask).ConfigureAwait(false);
+                if (completed == messageTask)
+                {
+                    var message = await messageTask.ConfigureAwait(false);
+                    if (message == null) return;
+                    using var doc = JsonDocument.Parse(message);
+                    if (doc.RootElement.TryGetProperty("rate", out var rateValue) &&
+                        rateValue.TryGetInt32(out var requestedRate))
+                        rate = Math.Clamp(requestedRate, 50, 60_000);
+                    UpdateSubscriptions(doc.RootElement, subscriptions, add: true);
+                    UpdateSubscriptions(doc.RootElement, subscriptions, add: false);
+                    messageTask = session.ReceiveTextAsync(cancellationToken);
+                }
+
+                if (subscriptions.Count == 0) continue;
+                var values = new Dictionary<string, object?>();
+                foreach (var api in subscriptions)
+                    values[api] = FormatValue(Evaluate(api, null, cancellationToken), false, -1);
+                await session.SendTextAsync(JsonSerializer.Serialize(values), cancellationToken)
+                    .ConfigureAwait(false);
+            }
+        }
+
+        private static void UpdateSubscriptions(JsonElement root, HashSet<string> subscriptions, bool add)
+        {
+            var property = add ? "+" : "-";
+            if (!root.TryGetProperty(property, out var values) || values.ValueKind != JsonValueKind.Array)
+                return;
+            foreach (var value in values.EnumerateArray())
+            {
+                if (value.ValueKind != JsonValueKind.String) continue;
+                var api = value.GetString();
+                if (string.IsNullOrWhiteSpace(api)) continue;
+                if (add) subscriptions.Add(api); else subscriptions.Remove(api);
+            }
         }
 
         private HttpResponse Handle(HttpRequest req)
@@ -106,7 +174,58 @@ namespace KittenRemoteControl
                         if (!label.StartsWith("_")) data.Add(new(label, api));
                         break;
                 }
+
             }
+        }
+
+        private static string? GetQueryValue(string query, string name)
+        {
+            foreach (var part in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var eq = part.IndexOf('=');
+                if (eq < 0) continue;
+                if (string.Equals(Uri.UnescapeDataString(part[..eq]), name, StringComparison.OrdinalIgnoreCase))
+                    return Uri.UnescapeDataString(part[(eq + 1)..]);
+            }
+            return null;
+        }
+
+        private static string? GetApiArgument(string query)
+        {
+            foreach (var part in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var eq = part.IndexOf('=');
+                if (eq < 0) continue;
+                var name = Uri.UnescapeDataString(part[..eq]);
+                if (name is "scale" or "precision" or "int") continue;
+                return Uri.UnescapeDataString(part[(eq + 1)..]);
+            }
+            return null;
+        }
+
+        private static TelemachusInputScale? ParseScaleParameter(string query, string name)
+        {
+            var value = GetQueryValue(query, name);
+            return value == null ? null : TelemachusInputScale.Parse(value);
+        }
+
+        private static int ParseIntParameter(string query, string name, int fallback)
+        {
+            var value = GetQueryValue(query, name);
+            if (value == null) return fallback;
+            if (!int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var result) ||
+                result is < 0 or > 15)
+                throw new FormatException($"{name} must be between 0 and 15");
+            return result;
+        }
+
+        private static bool ParseBoolParameter(string query, string name)
+        {
+            var value = GetQueryValue(query, name);
+            if (value == null) return false;
+            if (!bool.TryParse(value, out var result))
+                throw new FormatException($"{name} must be true or false");
+            return result;
         }
 
         private static void ParseJsonBody(string body, List<KeyValuePair<string, string>> data)
@@ -173,6 +292,10 @@ namespace KittenRemoteControl
             {
                 case "a.version":
                     return Version;
+                case "a.mods":
+                    return new Dictionary<string, bool>();
+                case "a.api":
+                    return SupportedApiKeys;
 
                 case "v.altitude":
                 {
@@ -180,6 +303,20 @@ namespace KittenRemoteControl
                     if (vehicle == null) return -1;
                     return vehicle.NavBallData.Altitude; // navball altitude (m ASL), matches HUD
                 }
+                case "v.speed":
+                case "v.surfaceSpeed":
+                case "v.obtSpeed":
+                case "o.orbitalSpeed":
+                    return Program.ControlledVehicle?.OrbitalSpeed ?? -1;
+                case "v.mass":
+                    return Program.ControlledVehicle?.TotalMass ?? -1;
+                case "f.throttle":
+                    return ManualControlHelper.GetManualControlValue<float>("EngineThrottle");
+                case "f.engineState":
+                    return ManualControlHelper.GetManualControlValue<bool>("EngineOn");
+                case "t.isPaused":
+                case "p.paused":
+                    return false;
 
                 case "o.ApA": return AltitudeAsl(apoapsis: true, km: false);   // apoapsis ASL (m)
                 case "o.PeA": return AltitudeAsl(apoapsis: false, km: false);  // periapsis ASL (m)
@@ -251,6 +388,14 @@ namespace KittenRemoteControl
                     return -1; // unknown / not yet mapped -> missing sentinel
             }
         }
+
+        private static readonly object SupportedApiKeys = new[]
+        {
+            "a.api", "a.mods", "a.version", "v.altitude", "v.speed", "v.surfaceSpeed",
+            "v.obtSpeed", "v.mass", "f.throttle", "f.engineState", "o.ApA", "o.PeA", "o.ApR", "o.PeR", "o.orbitalSpeed",
+            "dv.totalDVActual", "dv.stageDVActual", "dv.stageMaxDVActual", "f.setThrottle",
+            "f.stage", "f.engine", "t.isPaused", "p.paused"
+        };
 
         // Apoapsis/periapsis altitude above sea level = orbit radius - body mean (sea-level) radius.
         // Orbit.Apoapsis/Periapsis are radii from the body centre; the sea-level radius lives on the
