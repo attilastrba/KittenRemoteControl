@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Default both HTTP servers to loopback; require an explicit setting for non-loopback access and restrict browser origins to configured entries.
+- Add session-only in-game controls for LAN binding and allowed browser origins, with live listener status and rollback reporting when a rebind fails.
 - Validate HTTP framing and request sizes, reject unsupported transfer encodings, and cancel queued control work safely on timeout or unload.
 - Serialize control changes on the game thread, validate Telemachus inputs and scaling, and report failed or stale commands instead of acknowledging them as successful.
 - Report uncertain stage delta-v as unavailable, track an observed stage peak rather than implying ignition delta-v, and display negative periapsis values in Houston.

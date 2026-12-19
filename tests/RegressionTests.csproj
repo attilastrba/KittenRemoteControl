@@ -12,6 +12,7 @@
     <Compile Include="../KittenRemoteControl/StageDeltaVTracker.cs" Link="StageDeltaVTracker.cs" />
     <Compile Include="../KittenRemoteControl/MainThreadDispatcher.cs" Link="MainThreadDispatcher.cs" />
     <Compile Include="../KittenRemoteControl/ServerConfiguration.cs" Link="ServerConfiguration.cs" />
+    <Compile Include="../KittenRemoteControl/NetworkServerManager.cs" Link="NetworkServerManager.cs" />
     <Compile Include="../KittenRemoteControl/TelemachusInputScale.cs" Link="TelemachusInputScale.cs" />
     <Compile Include="../KittenRemoteControl/TelemachusStageSelection.cs" Link="TelemachusStageSelection.cs" />
     <Compile Include="../KittenRemoteControl/ControlCommandExecutor.cs" Link="ControlCommandExecutor.cs" />

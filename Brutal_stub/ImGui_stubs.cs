@@ -19,10 +19,27 @@ namespace Brutal.ImGuiApi
         None = 0,
     }
 
+    public enum ImGuiInputTextFlags
+    {
+        None = 0,
+    }
+
+    public sealed class ImInputString
+    {
+        private string _value;
+
+        public ImInputString(int capacity, ImString initialValue) => _value = initialValue.ToString();
+        public override string ToString() => _value;
+    }
+
     public static class ImGui
     {
         public static bool Begin(ImString name, ImGuiWindowFlags flags) => true;
         public static void Text(ImString text) { }
+        public static bool Checkbox(ImString label, ref bool value) => false;
+        public static bool InputText(ImString label, ImInputString value, ImGuiInputTextFlags flags,
+            object? callback, IntPtr userData) => false;
+        public static bool Button(ImString label) => false;
         public static void Separator() { }
         public static void End() { }
     }

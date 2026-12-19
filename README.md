@@ -22,7 +22,7 @@ such as the [MicroBlocks Telemachus library](https://gitlab.com/attila.strba/mic
 |-----------|------|-----------|
 | **Control REST API** | 8080 | JSON REST endpoints for control + telemetry (`/control/*`, `/telemetry/*`). |
 | **Telemachus datalink** | 8085 | A partial implementation of `/telemachus/datalink`; client compatibility depends on the keys and features used. |
-| **In-game window** | — | An ImGui overlay listing which clients are connected. |
+| **In-game window** | — | An ImGui overlay for live listener status, LAN access, browser origins and connected clients. |
 | **Houston dashboard** | — | A self-contained web page (`frontend/houston.html`) with KSA-style rolling-odometer gauges. |
 
 Jump to: [Telemachus datalink](#telemachus-datalink-partial-compatibility) ·
@@ -43,7 +43,7 @@ The historical **0.1.0-borea.2** package was tested with **KSA 2026.10.25.5707**
 
 ### Houston quick start
 
-Serve the installed mod's `frontend` folder with **start-houston.cmd** or Python, then visit **http://localhost:8000/houston.html**. Keep the server window open. Use host `localhost` and datalink port `8085`. Python 3 is needed only for this optional web server. Configure `KRC_ALLOWED_ORIGINS=http://localhost:8000` before launching StarMap; `file://` pages and unlisted origins are rejected by design.
+Serve the installed mod's `frontend` folder with **start-houston.cmd** or Python, then visit **http://localhost:8000/houston.html**. Keep the server window open. Use host `localhost` and datalink port `8085`. Python 3 is needed only for this optional web server. In the current source, add `http://localhost:8000` under Allowed browser origins in the in-game window and apply; `file://` pages and unlisted origins are rejected by design. The historical 0.1.0-borea.2 package does not include these UI settings, so configure its environment before launch instead.
 
 Alternatively, run `python3 -m http.server 8000` **from the frontend folder**. Running it from the repository root serves Houston at `/frontend/houston.html` instead. Port 8000 hosts the dashboard; the mod does not host dashboard files on port 8080.
 
@@ -66,8 +66,14 @@ The versioned ZIP and SHA-256 checksum are written to `artifacts/`. It includes 
 
 ### Network access and browser origins
 
-The servers listen on `127.0.0.1` by default. To let a browser dashboard on this computer call the
-Telemachus endpoint, set its exact page origin before starting StarMap/Borea:
+The servers listen on `127.0.0.1` by default. In the current source, open the in-game
+**Kitten Remote Control** window, add the dashboard's exact page origin to **Allowed browser origins**
+(comma-separated), then click **Apply network settings**. The update takes effect immediately on
+both servers. The controls apply for the current game session only; on the next launch, startup
+environment settings are used again. The historical 0.1.0-borea.2 package does not include these UI
+controls.
+
+Alternatively, to configure the browser origin before starting StarMap/Borea, set:
 
 ```bash
 export KRC_ALLOWED_ORIGINS=http://localhost:8000
@@ -78,12 +84,14 @@ On PowerShell, use `$env:KRC_ALLOWED_ORIGINS = 'http://localhost:8000'` before l
 Add `http://127.0.0.1:8000` as a separate comma-delimited entry if Houston is opened with that host.
 Requests from unlisted browser origins are rejected; the origin list is not authentication.
 
-To opt into remote access on a **trusted private network or VPN**, set
-`KRC_ALLOW_UNSAFE_LAN=true` and optionally `KRC_LISTEN_ADDRESS=0.0.0.0` before starting the game.
-Add Houston's exact origin to `KRC_ALLOWED_ORIGINS` (for example,
-`http://192.168.1.20:8000`). Remote non-browser clients do not send browser origins and are not
-authenticated, so firewall these ports and do not use this mode on an untrusted network or expose
-them through port forwarding.
+To opt into remote access on a **trusted private network or VPN**, check **Allow LAN access** in the
+in-game window, add Houston's exact page origin (for example, `http://192.168.1.20:8000`), and click
+**Apply network settings**. Both listeners restart immediately; their live addresses and errors are
+shown in the window. Alternatively, set `KRC_ALLOW_UNSAFE_LAN=true` and optionally
+`KRC_LISTEN_ADDRESS=0.0.0.0` before starting the game. Remote non-browser clients do not send browser
+origins and are not authenticated. There is no authentication or TLS, so firewall these ports, use
+only a trusted private network or VPN, and never expose them through port forwarding. An origin
+allowlist is not authentication.
 
 ## Telemachus datalink (partial compatibility)
 
@@ -152,10 +160,12 @@ curl -g "http://localhost:8085/telemachus/datalink?c1=f.engine[true]"
 
 ## In-game status window
 
-When the mod loads it draws an ImGui overlay titled **"Kitten Remote Control"** in-game, showing the
-two server URLs and every client that has connected — IP, port, request count, last request line,
-and a `LIVE`/`idle` indicator. Handy for confirming that your phone or microcontroller actually
-reached the game.
+When the mod loads it draws an ImGui overlay titled **"Kitten Remote Control"** in-game. It shows
+whether each listener is running and its bind address, provides session-only controls for LAN access
+and allowed browser origins, and lists connected clients — IP, port, request count, last request line,
+and a `LIVE`/`idle` indicator. Apply changes to restart both servers immediately; if a rebind fails,
+the previous settings are restored when possible and the error is shown. LAN access is unauthenticated
+and unencrypted; use it only on a trusted network or VPN.
 
 ## Houston web dashboard
 
@@ -182,9 +192,11 @@ python3 -m http.server 8000
 # then on the phone (same Wi-Fi):  http://<host-ip>:8000/houston.html
 ```
 
-When served over HTTP the page automatically targets the serving host for the datalink. Add that
-exact page origin (for example `http://192.168.1.20:8000`) to `KRC_ALLOWED_ORIGINS` and restart the
-game. (First run on macOS may prompt to allow incoming connections for Python — click Allow.)
+When served over HTTP the page automatically targets the serving host for the datalink. In the
+current source, enable **Allow LAN access**, add that exact page origin (for example
+`http://192.168.1.20:8000`) in the in-game window, and apply the settings. With older packages, set
+`KRC_ALLOW_UNSAFE_LAN=true` and `KRC_ALLOWED_ORIGINS` before launching the game. (First run on macOS
+may prompt to allow incoming connections for Python — click Allow.)
 
 ## Protocol
 

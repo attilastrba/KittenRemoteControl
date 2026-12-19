@@ -46,6 +46,13 @@ static async Task<TcpClient> Connect(int port, string fragment)
     return client;
 }
 
+static TcpHttpServer ManagedServer(int port, IPAddress bindAddress, string[] allowedOrigins)
+{
+    var server = new TcpHttpServer(port, bindAddress: bindAddress, allowedOrigins: allowedOrigins);
+    server.MapGet("/probe", _ => new HttpResponse { Body = "OK" });
+    return server;
+}
+
 static async Task<string> ReadResponse(TcpClient client)
 {
     using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
@@ -250,6 +257,79 @@ using (var release = new ManualResetEventSlim())
     release.Set();
     await stopped.WaitAsync(TimeSpan.FromSeconds(3));
     Console.WriteLine("PASS executing handler finished before Stop returned");
+}
+
+var managedControlPort = AvailablePort();
+var managedTelemachusPort = AvailablePort();
+while (managedTelemachusPort == managedControlPort)
+    managedTelemachusPort = AvailablePort();
+using (var manager = new NetworkServerManager(
+           (address, origins) => ManagedServer(managedControlPort, address, origins),
+           (address, origins) => ManagedServer(managedTelemachusPort, address, origins)))
+{
+    Check(manager.Apply(IPAddress.Loopback, false, new[] { "http://localhost:8000" }),
+        "network manager starts both loopback listeners");
+    Check(manager.ControlRunning && manager.TelemachusRunning, "both listeners report running");
+
+    using (var allowed = await Connect(managedControlPort,
+               "GET /probe HTTP/1.1\r\nHost: localhost\r\nOrigin: http://localhost:8000\r\n\r\n"))
+        Check((await ReadResponse(allowed)).Contains("Access-Control-Allow-Origin: http://localhost:8000"),
+            "initial browser origin is allowed");
+
+    Check(manager.Apply(IPAddress.Any, true, new[] { "http://dashboard.local:8000" }),
+        "network manager switches both listeners to LAN binding");
+    Check(manager.ConfiguredAddress?.Equals(IPAddress.Any) == true && manager.ControlRunning && manager.TelemachusRunning,
+        "LAN binding status is accurate");
+    using (var rejected = await Connect(managedControlPort,
+               "GET /probe HTTP/1.1\r\nHost: localhost\r\nOrigin: http://localhost:8000\r\n\r\n"))
+        Check((await ReadResponse(rejected)).StartsWith("HTTP/1.1 403"), "removed browser origin is rejected after reconfiguration");
+    using (var allowed = await Connect(managedControlPort,
+               "GET /probe HTTP/1.1\r\nHost: localhost\r\nOrigin: http://dashboard.local:8000\r\n\r\n"))
+        Check((await ReadResponse(allowed)).Contains("Access-Control-Allow-Origin: http://dashboard.local:8000"),
+            "updated browser origin is allowed");
+
+    Check(manager.Apply(IPAddress.Loopback, false, new[] { "http://localhost:8001" }),
+        "network manager returns both listeners to loopback");
+    var executedDuringRebind = 0;
+    var pendingCommand = Task.Run(() => MainThreadDispatcher.Invoke(() => Interlocked.Increment(ref executedDuringRebind)));
+    await Task.Delay(50);
+    Check(manager.Apply(IPAddress.Loopback, false, new[] { "http://localhost:8002" }),
+        "origin update rebinds listeners");
+    await CheckCanceled(pendingCommand, "rebind cancels a queued game-thread command");
+    MainThreadDispatcher.Drain();
+    Check(executedDuringRebind == 0, "cancelled rebind command never executes later");
+
+    Check(!manager.Apply(IPAddress.Any, true, new[] { "http://localhost:8000/path" }),
+        "invalid browser origin is rejected");
+    Check(manager.ConfiguredAddress?.Equals(IPAddress.Loopback) == true && manager.ControlRunning && manager.TelemachusRunning,
+        "invalid settings leave previous listeners running");
+
+    var alternateLoopback = IPAddress.Parse("127.0.0.2");
+    using (var blocker = new TcpListener(alternateLoopback, managedTelemachusPort))
+    {
+        blocker.Start();
+        Check(!manager.Apply(alternateLoopback, false, new[] { "http://localhost:8002" }),
+            "second-listener bind failure is reported");
+        Check(manager.ConfiguredAddress?.Equals(IPAddress.Loopback) == true && manager.ControlRunning &&
+              manager.TelemachusRunning && manager.LastError?.Contains("restored", StringComparison.OrdinalIgnoreCase) == true,
+            "failed rebind restores both previous listeners");
+    }
+}
+
+var startupConflictControlPort = AvailablePort();
+var startupConflictTelemachusPort = AvailablePort();
+while (startupConflictTelemachusPort == startupConflictControlPort)
+    startupConflictTelemachusPort = AvailablePort();
+using (var blocker = new TcpListener(IPAddress.Loopback, startupConflictControlPort))
+using (var manager = new NetworkServerManager(
+           (address, origins) => ManagedServer(startupConflictControlPort, address, origins),
+           (address, origins) => ManagedServer(startupConflictTelemachusPort, address, origins)))
+{
+    blocker.Start();
+    Check(!manager.Apply(IPAddress.Loopback, false, Array.Empty<string>()), "initial listener bind failure is reported");
+    Check(!manager.ControlRunning && !manager.TelemachusRunning &&
+          manager.LastError?.Contains("No previous listeners were running", StringComparison.Ordinal) == true,
+        "initial bind failure reports that no listeners are running");
 }
 Console.WriteLine("All regression checks passed.");
 

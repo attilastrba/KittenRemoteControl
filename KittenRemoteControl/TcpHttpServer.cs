@@ -75,12 +75,8 @@ namespace KittenRemoteControl
         {
             _port = port;
             _bindAddress = bindAddress ?? IPAddress.Loopback;
-            _allowedOrigins = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if (allowedOrigins != null)
-            {
-                foreach (var origin in allowedOrigins)
-                    _allowedOrigins.Add(NormalizeOrigin(origin));
-            }
+            _allowedOrigins = new HashSet<string>(ServerConfiguration.NormalizeAllowedOrigins(allowedOrigins),
+                StringComparer.OrdinalIgnoreCase);
             _requestTimeout = requestTimeout ?? TimeSpan.FromSeconds(15);
             if (_requestTimeout <= TimeSpan.Zero)
                 throw new ArgumentOutOfRangeException(nameof(requestTimeout));
@@ -89,6 +85,7 @@ namespace KittenRemoteControl
         public int Port => _port;
         public IPAddress BindAddress => _bindAddress;
         public int RouteCount => _routes.Count;
+        public bool IsRunning { get { lock (_lifecycleGate) return _listenerTask != null; } }
 
         /// <summary>Registers a handler for a given HTTP method and exact path.</summary>
         public void Map(string method, string path, Func<HttpRequest, HttpResponse> handler)
@@ -290,22 +287,11 @@ namespace KittenRemoteControl
         private static Exception Unwrap(Exception ex)
             => ex is TargetInvocationException { InnerException: { } inner } ? inner : ex;
 
-        private static string NormalizeOrigin(string origin)
-        {
-            if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri) ||
-                uri.Scheme is not ("http" or "https") ||
-                uri.UserInfo.Length != 0 || uri.AbsolutePath != "/" ||
-                uri.Query.Length != 0 || uri.Fragment.Length != 0)
-                throw new ArgumentException($"Invalid allowed origin: {origin}", nameof(origin));
-
-            return uri.GetLeftPart(UriPartial.Authority);
-        }
-
         private string? MatchAllowedOrigin(string origin)
         {
             try
             {
-                var normalized = NormalizeOrigin(origin);
+                var normalized = ServerConfiguration.NormalizeAllowedOrigins(new[] { origin })[0];
                 return _allowedOrigins.Contains(normalized) ? normalized : null;
             }
             catch (ArgumentException)
