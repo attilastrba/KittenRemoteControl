@@ -66,14 +66,15 @@ The versioned ZIP and SHA-256 checksum are written to `artifacts/`. It includes 
 
 ### Network access and browser origins
 
-The servers listen on `127.0.0.1` by default. In the current source, open the in-game
-**Kitten Remote Control** window, add the dashboard's exact page origin to **Allowed browser origins**
-(comma-separated), then click **Apply network settings**. The update takes effect immediately on
-both servers. The controls apply for the current game session only; on the next launch, startup
-environment settings are used again. The historical 0.1.0-borea.2 package does not include these UI
-controls.
+The servers listen on `127.0.0.1` by default. The default allowed browser origins are
+`http://localhost:8000`, `http://127.0.0.1:8000`, and `http://0.0.0.0:8000`. To use a different
+origin, open the in-game **Kitten Remote Control** window, add the dashboard's exact page origin to
+**Allowed browser origins** (comma-separated), then click **Apply network settings**. The update
+takes effect immediately on both servers. The controls apply for the current game session only; on
+the next launch, startup environment settings are used again. The historical 0.1.0-borea.2 package
+does not include these UI controls.
 
-Alternatively, to configure the browser origin before starting StarMap/Borea, set:
+Alternatively, to replace the defaults before starting StarMap/Borea, set:
 
 ```bash
 export KRC_ALLOWED_ORIGINS=http://localhost:8000
@@ -81,7 +82,7 @@ export KRC_ALLOWED_ORIGINS=http://localhost:8000
 ```
 
 On PowerShell, use `$env:KRC_ALLOWED_ORIGINS = 'http://localhost:8000'` before launching Borea.
-Add `http://127.0.0.1:8000` as a separate comma-delimited entry if Houston is opened with that host.
+Add `http://127.0.0.1:8000` and `http://0.0.0.0:8000` as separate comma-delimited entries if needed.
 Requests from unlisted browser origins are rejected; the origin list is not authentication.
 
 To opt into remote access on a **trusted private network or VPN**, check **Allow LAN access** in the
@@ -95,15 +96,22 @@ allowlist is not authentication.
 
 ## Telemachus datalink (partial compatibility)
 
-A second HTTP server on **port 8085** exposes `/telemachus/datalink` using the request and response
-shape of the classic **Telemachus** datalink protocol from KSP. It implements only the keys listed
-below; it is not a full Telemachus implementation, and compatibility depends on which keys and
-features a client uses. A MicroBlocks Telemachus library may be used for the implemented subset, but
-each client and use case should be tested rather than assumed to work unchanged.
+A second HTTP server on **port 8085** implements the compatible core of the
+[Telemachus-1 OpenAPI](https://github.com/TeaGuild/Telemachus-1/blob/main/docs/openapi.yaml):
+`/api/{key}`, `/telemachus/datalink`, and the `/datalink` WebSocket stream. It is still a
+partial implementation: KSA is not 100% compatible with KSP, so the complete KSP API cannot be
+truthfully exposed. Compatibility depends on the keys and features a client uses. A MicroBlocks
+Telemachus library may be used for the implemented subset, but each client and use case should be
+tested rather than assumed to work unchanged.
 
 - **Request:** `label=apiString` pairs, either as a **GET** query string
   (`?alt=v.altitude&ap=o.ApAkm`) or a **POST** JSON body (`{"alt":"v.altitude"}`).
 - **Response:** a flat JSON object keyed by *your* labels, e.g. `{"alt":250000,"ap":874.0}`.
+- **Per-key API:** `GET /api/v.altitude` returns `{"v.altitude":250000}`. API arguments use
+  `?args=...`; output options are `scale=min,max`, `precision=N`, and `int=true`.
+- **WebSocket:** connect to `ws://host:8085/datalink`, then send
+  `{"+":["v.altitude","o.PeA"],"rate":500}` to receive
+  periodic JSON objects. Send `{"-":["o.PeA"]}` to unsubscribe.
 - **Reserved GET params:** `_int=true` (return integers), `_precision=N` (round to N decimals), and
   `_scale=min,max` (default scale for the first numeric argument in the batch). A per-key
   `|scale:min,max` overrides the batch scale.
@@ -128,6 +136,14 @@ each client and use case should be tested rather than assumed to work unchanged.
 | `f.setThrottle[0..1]` | command | Set engine throttle; accepts `_scale` or per-key `\|scale:min,max`. |
 | `f.stage` | command | Fire the next stage. |
 | `f.engine[true\|false]` | command | Engine on/off; bare `f.engine` toggles. Non-stock, follows the Telemachus toggle convention. |
+| `v.speed` / `v.surfaceSpeed` / `v.obtSpeed` | read | KSA orbital-speed value (m/s); these aliases are approximate because KSA does not expose KSP's separate speed frames. |
+| `v.mass` | read | Vessel mass (kg). |
+| `f.throttle` | read | Current engine throttle (0..1). |
+| `f.engineState` | read | Current engine on/off state; KSA adapter extension used by Houston. |
+| `o.orbitalSpeed` | read | Vessel orbital speed (m/s). |
+| `a.mods` | read | Empty object; no optional KSP integrations are loaded. |
+| `a.api` | read | List of keys implemented by this KSA adapter. |
+| `t.isPaused` / `p.paused` | read | Always `false`; pause state is not exposed by the current KSA API. |
 
 Notes: the "current stage" is detected by thrust (the sequence that's actually firing), not KSA's
 active-stage index. Since KSA doesn't expose the actual ignition delta-v, `dv.stageMaxDVActual` is
@@ -136,7 +152,10 @@ when stage identity is unknown/idle or the controlled craft changes. A periapsis
 of exactly `-1` is ambiguous because that is also the unavailable-value sentinel. KSA has **no
 KSP-style named resources** (it's a substance/chemistry sim), so `r.resource[...]` keys are
 intentionally *not* implemented; use `dv.*` and telemetry instead. Other
-keys (orbital elements, time/warp, SAS/attitude, fly-by-wire) are researched and can be added.
+keys (additional orbital elements, time/warp, SAS/attitude, fly-by-wire, targets, resources,
+science, docking, alarms, and optional KSP mods) remain unsupported unless KSA exposes equivalent
+state or commands. Unsupported or unavailable values return `-1`; this is not the same as a valid
+KSP value.
 
 **Examples** — use `curl -g` so the shell doesn't try to glob `[` `]`:
 
@@ -172,6 +191,8 @@ and unencrypted; use it only on a trusted network or VPN.
 `frontend/houston.html` is a self-contained web dashboard (no external dependencies, no build step)
 that polls the datalink and shows **Apoapsis / Periapsis / Altitude** on KSA-style rolling-odometer
 gauges, with a connection light, editable host/port/refresh-rate, and an astronaut-cat mascot. 🐱‍🚀
+It also exposes vessel controls (throttle, engine, staging) and autopilot settings (reference frame,
+attitude mode, stabilization) once a controlled vessel is confirmed via the REST API.
 
 **On the same machine as KSA** — serve the frontend over HTTP (the API rejects `file://` origins):
 
@@ -849,7 +870,7 @@ For local development outside Borea, a freshly built `KittenRemoteControl.dll`, 
 The server uses a built-in `TcpListener`-based HTTP/1.1 server (see `TcpHttpServer.cs`):
 - Ports: 8080 (REST) and 8085 (Telemachus), bound to loopback by default
 - Remote binding: requires `KRC_ALLOW_UNSAFE_LAN=true`; `KRC_LISTEN_ADDRESS` selects the address
-- Browser access: requires exact origins in the comma-delimited `KRC_ALLOWED_ORIGINS` setting
+- Browser access: exact origins from `KRC_ALLOWED_ORIGINS`; defaults are `http://localhost:8000`, `http://127.0.0.1:8000`, and `http://0.0.0.0:8000`
 - HTTP bodies: capped at 1 MiB; chunked transfer and `Expect: 100-continue` are rejected
 - Protocol: HTTP/1.1
 - Format: JSON (with fallback to plain text for simple values)
