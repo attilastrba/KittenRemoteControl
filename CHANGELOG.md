@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Default both HTTP servers to loopback; require an explicit setting for non-loopback access and restrict browser origins to configured entries.
+- Validate HTTP framing and request sizes, reject unsupported transfer encodings, and cancel queued control work safely on timeout or unload.
+- Serialize control changes on the game thread, validate Telemachus inputs and scaling, and report failed or stale commands instead of acknowledging them as successful.
+- Report uncertain stage delta-v as unavailable, track an observed stage peak rather than implying ignition delta-v, and display negative periapsis values in Houston.
+
+These source changes are not included in the historical 0.1.0-borea.2 package. Refresh and validate the prebuilt runtime against the current source before making a new package.
+
 ## 0.1.0-borea.2 — 2026-11-01
 
 - Use the body's mean radius consistently for REST and Telemachus orbital elevations.

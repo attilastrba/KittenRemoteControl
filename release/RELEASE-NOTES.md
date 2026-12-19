@@ -1,6 +1,6 @@
 # Kitten Remote Control 0.1.0-borea.2
 
-Experimental compatibility prerelease for **KSA 2026.10.25.5707**, **StarMap 0.4.8** and **Borea**.
+Historical experimental compatibility prerelease for **KSA 2026.10.25.5707**, **StarMap 0.4.8** and **Borea**. These notes describe the 0.1.0-borea.2 package, not later source changes.
 
 Provides HTTP spacecraft control and telemetry on port 8080, a Telemachus-compatible datalink on port 8085 for scripts and MicroBlocks, the in-game connection window, and Houston telemetry gauges.
 
@@ -17,6 +17,8 @@ The package does not include game or loader DLLs. No full Visual Studio installa
 
 Windows/Borea launch and in-game window verified; all 15 REST GET routes and Telemachus GET/POST/OPTIONS passed. Throttle change/readback/restore passed. The user confirmed Houston works after starting its web server. Physical controllers, Wine/CrossOver, engine ignition, active thrusters and staging were not tested in this release session.
 
-This remains a proof of concept. The servers bind to the LAN without authentication or TLS, as in the source branch. Use a trusted network.
+The 0.1.0-borea.2 servers bind to all network interfaces without authentication or TLS. Use this package only on a trusted private network, firewall its ports, and never expose them to the public internet.
 
 Revision .2: the three pre-merge issues are fixed and covered by regression checks. Historical in-game/hardware observations above refer to .1; this revision was built and tested without restarting the user's running game.
+
+The current source has since added loopback-by-default binding and further HTTP/control hardening; these changes are not included in the historical .2 package. Refresh and validate the package from current source before distributing a new build.

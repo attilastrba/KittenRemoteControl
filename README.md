@@ -1,20 +1,19 @@
 # Kitten Remote Control
 
-Remote control **and** live telemetry for **Kitten Space Agency (KSA)**, exposed over HTTP — so you
-can fly and monitor a vessel from scripts, a microcontroller, or a phone browser.
+Remote control **and** live telemetry for **Kitten Space Agency (KSA)**, exposed over HTTP. The mod
+provides a REST API, a partial Telemachus-compatible datalink, an in-game connection window, and an
+optional browser dashboard. It is intended for scripts, hardware-controller experiments, and clients
+such as the [MicroBlocks Telemachus library](https://gitlab.com/attila.strba/microblocks-ksp-telemachus).
 
-> ⚠️ **Proof of concept.** This is an experimental hobby mod, not a finished product and the changes has been mostly VIBE Coded just to prove if it can work.
+> **Project status:** This is an experimental community mod with an evolving API; it is not an
+> official KSA component or a complete implementation of Telemachus. The built-in `TcpListener`
+> server avoids the Windows-only `HttpListener`/http.sys dependency. Wine/CrossOver support motivated
+> that design, but those environments have not been retested for the current source.
 >
->It grew out of getting KSA's mod API reachable while running the game under **Wine/CrossOver** on macOS/Linux (where `System.Net.HttpListener` / http.sys is unavailable), so it ships a small built-in
-> `TcpListener` HTTP server instead.
->
-> The API surface is **partial and evolving**. There is **no authentication and no TLS**; both
-> servers bind to loopback by default. Browser requests with an `Origin` header are rejected unless
-> that exact origin is configured. Enabling non-loopback access is an explicit, unauthenticated
-> compatibility option; use it only over a trusted private network or VPN, never expose these ports
-> to the public internet.
->
-> The aim of this project is showcase what is possible for the future with hardware controllers for KSA. And I wanted to keep the API aligned so kids can use Microblocks and the same library that is being used for Telemachus/KSP: https://gitlab.com/attila.strba/microblocks-ksp-telemachus
+> Neither server provides authentication or TLS. Both bind to loopback by default. Browser requests
+> with an `Origin` header are rejected unless that exact origin is configured; this is not
+> authentication. Non-loopback access is an explicit, unauthenticated option: use it only on a
+> trusted private network or VPN, and never expose the ports to the public internet.
 
 
 ## What's in the box
@@ -22,18 +21,20 @@ can fly and monitor a vessel from scripts, a microcontroller, or a phone browser
 | Component | Port | What it is |
 |-----------|------|-----------|
 | **Control REST API** | 8080 | JSON REST endpoints for control + telemetry (`/control/*`, `/telemetry/*`). |
-| **Telemachus datalink** | 8085 | A Telemachus-compatible `/telemachus/datalink` endpoint so existing Telemachus clients (e.g. a MicroBlocks library) work unchanged. |
+| **Telemachus datalink** | 8085 | A partial implementation of `/telemachus/datalink`; client compatibility depends on the keys and features used. |
 | **In-game window** | — | An ImGui overlay listing which clients are connected. |
 | **Houston dashboard** | — | A self-contained web page (`frontend/houston.html`) with KSA-style rolling-odometer gauges. |
 
-Jump to: [Telemachus datalink](#telemachus-datalink-proof-of-concept) ·
+Jump to: [Telemachus datalink](#telemachus-datalink-partial-compatibility) ·
 [Houston dashboard](#houston-web-dashboard) ·
 [In-game window](#in-game-status-window) ·
 [REST API](#protocol)
 
 ## Installation with Borea
 
-Prepared prerelease: **0.1.0-borea.2**, tested with **KSA 2026.10.25.5707** and **StarMap 0.4.8** on Windows.
+The historical **0.1.0-borea.2** package was tested with **KSA 2026.10.25.5707** and **StarMap 0.4.8** on Windows. That validation describes the released package, not the later source changes; see [compatibility](#requirements-and-compatibility) and [release packaging](RELEASE-PACKAGE.md) before building or distributing an updated package.
+
+**Security warning:** the historical 0.1.0-borea.2 binary binds to all network interfaces and has no authentication or TLS. Use it only on a trusted private network, firewall its ports, and never expose it to the public internet. The current source defaults to loopback, but those changes are not in that old package until it is rebuilt and validated.
 
 1. Download the versioned mod ZIP from [GitHub Releases](https://github.com/attilastrba/KittenRemoteControl/releases), or build it locally as below.
 2. Close the game. In Borea open your instance's mods folder and extract the ZIP's single `KittenRemoteControl` folder there, replacing the previous installation.
@@ -58,9 +59,9 @@ The versioned ZIP and SHA-256 checksum are written to `artifacts/`. It includes 
 
 ### Requirements and compatibility
 
-- KSA 2026.10.25.5707 and StarMap API 0.4.8 are the tested baseline; the game uses .NET 10.
+- The 0.1.0-borea.2 release was tested with KSA 2026.10.25.5707, StarMap API 0.4.8, and .NET 10 on Windows. The current source has also been build-verified against installed KSA and StarMap 0.5.4 assemblies, but has not received a new in-game validation.
 - Python 3 is optional for serving Houston, not required by the mod.
-- The TCP/Wine implementation is preserved, but Wine/CrossOver and hardware controllers were not retested in this prerelease session.
+- Wine/CrossOver, hardware controllers, and every third-party Telemachus client have not been validated against the current source.
 - REST routes and response structures are retained from this branch.
 
 ### Network access and browser origins
@@ -84,12 +85,13 @@ Add Houston's exact origin to `KRC_ALLOWED_ORIGINS` (for example,
 authenticated, so firewall these ports and do not use this mode on an untrusted network or expose
 them through port forwarding.
 
-## Telemachus datalink (proof of concept)
+## Telemachus datalink (partial compatibility)
 
-A second HTTP server on **port 8085** exposes a single endpoint, `/telemachus/datalink`, that is
-wire-compatible with the classic **Telemachus** "datalink" protocol (from the KSP mod of the same
-name). This lets existing Telemachus clients — for example a MicroBlocks Telemachus library running
-on a microcontroller — talk to KSA with **no changes**.
+A second HTTP server on **port 8085** exposes `/telemachus/datalink` using the request and response
+shape of the classic **Telemachus** datalink protocol from KSP. It implements only the keys listed
+below; it is not a full Telemachus implementation, and compatibility depends on which keys and
+features a client uses. A MicroBlocks Telemachus library may be used for the implemented subset, but
+each client and use case should be tested rather than assumed to work unchanged.
 
 - **Request:** `label=apiString` pairs, either as a **GET** query string
   (`?alt=v.altitude&ap=o.ApAkm`) or a **POST** JSON body (`{"alt":"v.altitude"}`).
@@ -880,4 +882,4 @@ See [openapi.yaml](openapi.yaml) for the complete OpenAPI 3.0 specification.
 
 ## License
 
-MIT License
+This project is distributed under the [MIT License](LICENSE).
