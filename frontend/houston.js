@@ -1,7 +1,7 @@
 "use strict";
 
 // Houston — live readout for the Kitten Remote Control Telemachus datalink.
-// Plain (non-module) script so it loads from file:// without CORS restrictions.
+// Plain (non-module) script so it can be served without a build step.
 
 // ---- odometer gauge --------------------------------------------------------
 // Layout: 5 integer digits, decimal point, 1 fractional digit, then a unit tab.
@@ -11,6 +11,9 @@ const REEL_HEIGHT = 52; // px, must match .reel height in houston.css
 function buildGauge(el) {
   el.innerHTML = "";
   const reels = [];
+  const sign = document.createElement("div");
+  sign.className = "sep sign";
+  el.appendChild(sign);
   const total = INT_DIGITS + FRAC_DIGITS;
   for (let i = 0; i < total; i++) {
     if (i === INT_DIGITS) {
@@ -33,15 +36,19 @@ function buildGauge(el) {
   unit.className = "unit"; unit.textContent = "KM";
   el.appendChild(unit);
   el._reels = reels;
+  el._sign = sign;
 }
 
-// value in km -> roll each reel. null/negative -> dim (no data).
-function setGauge(el, km) {
+// value in km -> roll each reel. Negative values are allowed only for periapsis.
+function setGauge(el, km, allowNegative = false) {
   const reels = el._reels;
-  const missing = km === null || km === undefined || Number.isNaN(km) || km < 0;
+  const missing = typeof km !== "number" || !Number.isFinite(km) || (!allowNegative && km < 0);
+  const negative = !missing && km < 0;
+  el._sign.textContent = negative ? "−" : "";
+  el._sign.style.opacity = negative ? "1" : "0";
   let digits = null;
   if (!missing) {
-    const scaled = Math.round(km * Math.pow(10, FRAC_DIGITS));
+    const scaled = Math.round(Math.abs(km) * Math.pow(10, FRAC_DIGITS));
     const max = Math.pow(10, INT_DIGITS + FRAC_DIGITS) - 1;
     const str = String(Math.min(scaled, max)).padStart(INT_DIGITS + FRAC_DIGITS, "0");
     digits = str.split("").map(Number);
@@ -126,7 +133,8 @@ async function poll() {
 
     const alt = typeof data.alt === "number" && data.alt >= 0 ? data.alt / 1000 : -1; // m -> km
     setGauge(gauges.apoapsis, num(data.ap));
-    setGauge(gauges.periapsis, num(data.pe));
+    const periapsis = num(data.pe);
+    setGauge(gauges.periapsis, periapsis === -1 ? null : periapsis, true);
     setGauge(gauges.altitude, alt);
     updateDeltaV(data.dvS, data.dvSM, data.dvT);
 

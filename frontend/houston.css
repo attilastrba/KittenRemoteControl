@@ -116,6 +116,7 @@ header .sub { font-size: 11px; letter-spacing: .18em; color: var(--label); }
 
 .sep { display: flex; align-items: center; justify-content: center;
   font-size: 34px; font-weight: 700; color: var(--reel-lit); width: 14px; }
+.sign { transition: opacity .2s; }
 
 .unit {
   display: flex; align-items: center; justify-content: center; margin-left: 4px;
