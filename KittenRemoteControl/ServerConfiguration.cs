@@ -18,6 +18,13 @@ internal static class ServerConfiguration
         return address;
     }
 
+    internal static readonly string[] DefaultAllowedOrigins =
+    {
+        "http://localhost:8000",
+        "http://127.0.0.1:8000",
+        "http://0.0.0.0:8000"
+    };
+
     internal static string[] ParseAllowedOrigins(string? origins)
         => string.IsNullOrWhiteSpace(origins)
             ? Array.Empty<string>()
@@ -59,5 +66,10 @@ internal static class ServerConfiguration
     }
 
     internal static string[] AllowedOriginsFromEnvironment()
-        => ParseAllowedOrigins(Environment.GetEnvironmentVariable("KRC_ALLOWED_ORIGINS"));
+    {
+        var value = Environment.GetEnvironmentVariable("KRC_ALLOWED_ORIGINS");
+        return string.IsNullOrWhiteSpace(value)
+            ? DefaultAllowedOrigins.ToArray()
+            : ParseAllowedOrigins(value);
+    }
 }
