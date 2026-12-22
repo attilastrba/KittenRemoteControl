@@ -148,7 +148,9 @@ namespace KittenRemoteControl
                 Console.WriteLine("  GET /control/referenceFrames");
                 Console.WriteLine("  GET/PUT /control/flightComputer/attitudeMode");
                 Console.WriteLine("  GET /control/flightComputer/attitudeModes");
-                Console.WriteLine("  PUT /control/flightComputer/stabilization");
+                Console.WriteLine("  GET/PUT /control/flightComputer/attitudeTrackTarget");
+                Console.WriteLine("  GET /control/flightComputer/attitudeTrackTargets");
+                Console.WriteLine("  GET/PUT /control/flightComputer/stabilization");
                 Console.WriteLine("  GET /telemetry/apoapsis");
                 Console.WriteLine("  GET /telemetry/periapsis");
                 Console.WriteLine("  GET /telemetry/orbitingBody/meanRadius");

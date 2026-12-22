@@ -431,6 +431,7 @@ async function sendRestCommand(path, body, description, onSuccess) {
     commandStatus.textContent = `${description} acknowledged.`;
     commandStatus.className = "message success";
     pollCurrentConnections();
+    refreshAutopilotState(false).catch(() => {});
   } catch (error) {
     commandStatus.textContent = `No acknowledgement for ${description}; outcome is unknown. ${error.message}`;
     commandStatus.className = "message error";
@@ -540,6 +541,11 @@ setReferenceFrameButton.addEventListener("click", () => {
 setAttitudeModeButton.addEventListener("click", () => {
   if (!attitudeModeSelect.value) return;
   sendRestCommand("/control/flightComputer/attitudeMode", { mode: attitudeModeSelect.value }, `Attitude mode ${attitudeModeSelect.value}`);
+});
+setAttitudeTrackTargetButton.addEventListener("click", () => {
+  if (!attitudeTrackTargetSelect.value) return;
+  sendRestCommand("/control/flightComputer/attitudeTrackTarget", { target: attitudeTrackTargetSelect.value },
+    `Attitude orientation ${attitudeTrackTargetSelect.value}`);
 });
 setStabilizationButton.addEventListener("click", () => {
   const stabilization = stabilizationSelect.value === "true";

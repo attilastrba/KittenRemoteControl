@@ -395,7 +395,7 @@ paths:
                   modeId:
                     type: integer
                     nullable: true
-                    example: 0
+                    example: 1
         '500':
           description: Internal server error
           content:
@@ -424,7 +424,7 @@ paths:
                   properties:
                     mode:
                       type: integer
-                      example: 0
+                      example: 1
           text/plain:
             schema:
               type: string
@@ -445,7 +445,7 @@ paths:
                     example: Auto
                   modeId:
                     type: integer
-                    example: 0
+                    example: 1
         '400':
           description: Invalid input or no vehicle controlled
           content:
@@ -478,7 +478,7 @@ paths:
                           example: Auto
                         value:
                           type: integer
-                          example: 0
+                          example: 1
         '500':
           description: Internal server error
           content:

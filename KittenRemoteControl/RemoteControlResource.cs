@@ -29,6 +29,10 @@ namespace KittenRemoteControl
             server.MapGet("/control/flightComputer/attitudeMode", GetAttitudeMode);
             server.MapPut("/control/flightComputer/attitudeMode", SetAttitudeMode);
             server.MapGet("/control/flightComputer/attitudeModes", GetAttitudeModes);
+            server.MapGet("/control/flightComputer/attitudeTrackTarget", GetAttitudeTrackTarget);
+            server.MapPut("/control/flightComputer/attitudeTrackTarget", SetAttitudeTrackTarget);
+            server.MapGet("/control/flightComputer/attitudeTrackTargets", GetAttitudeTrackTargets);
+            server.MapGet("/control/flightComputer/stabilization", GetStabilization);
             server.MapPut("/control/flightComputer/stabilization", SetStabilization);
 
             // ===== Telemetry =====
@@ -310,39 +314,12 @@ namespace KittenRemoteControl
                     return Json(new { error = "No vehicle controlled" }, 409);
                 }
 
-                var body = request.Body;
-                VehicleReferenceFrame frame;
+                var frame = ParseEnumBody<VehicleReferenceFrame>(request.Body, "frame");
 
-                // Try to parse as JSON object with "frame" property, or as plain string/number.
-                if (body.Contains("frame"))
-                {
-                    var json = JsonDocument.Parse(body);
-                    var frameValue = json.RootElement.GetProperty("frame");
-
-                    if (frameValue.ValueKind == JsonValueKind.Number)
-                    {
-                        frame = (VehicleReferenceFrame)frameValue.GetInt32();
-                    }
-                    else
-                    {
-                        frame = Enum.Parse<VehicleReferenceFrame>(frameValue.GetString()!, true);
-                    }
-                }
-                else if (int.TryParse(body.Trim(), CultureInfo.InvariantCulture, out var numeric))
-                {
-                    frame = (VehicleReferenceFrame)numeric;
-                }
-                else
-                {
-                    frame = Enum.Parse<VehicleReferenceFrame>(body.Trim(), true);
-                }
-
-                ExecuteControl(request, vehicle, () =>
-                {
-                    vehicle.SetNavBallFrame(frame);
-                    if (vehicle.FlightComputer.AttitudeMode == FlightComputerAttitudeMode.Auto)
-                        vehicle.FlightComputer.RateHold(frame);
-                });
+                // KSA's own navball-frame buttons call SetEnum(frame): it applies RateHold and
+                // updates the navball frame together. Setting the frame alone can be recomputed
+                // by the game on the next simulation step, which looks like a brief flash.
+                ExecuteControl(request, vehicle, () => vehicle.SetEnum(frame));
 
                 return Json(new { success = true, frame = frame.ToString(), frameId = (int)frame });
             }
@@ -367,6 +344,23 @@ namespace KittenRemoteControl
             }
         }
 
+        /// <summary>Parse {"property": "Name"|number}, a bare name, or a bare number.</summary>
+        private static T ParseEnumBody<T>(string body, string property) where T : struct, Enum
+        {
+            var trimmed = body.Trim();
+            if (trimmed.Contains($"\"{property}\"", StringComparison.Ordinal))
+            {
+                using var json = JsonDocument.Parse(trimmed);
+                var value = json.RootElement.GetProperty(property);
+                return value.ValueKind == JsonValueKind.Number
+                    ? (T)Enum.ToObject(typeof(T), value.GetInt32())
+                    : Enum.Parse<T>(value.GetString()!, true);
+            }
+            if (int.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out var numeric))
+                return (T)Enum.ToObject(typeof(T), numeric);
+            return Enum.Parse<T>(trimmed, true);
+        }
+
         // ===== Flight Computer Endpoints =====
 
         private HttpResponse GetAttitudeMode(HttpRequest request)
@@ -375,7 +369,15 @@ namespace KittenRemoteControl
             {
                 var vehicle = Program.ControlledVehicle;
                 var mode = vehicle?.FlightComputer.AttitudeMode;
-                return Json(new { attitudeMode = mode?.ToString(), modeId = (int?)mode });
+                var target = vehicle?.FlightComputer.AttitudeTrackTarget;
+                return Json(new
+                {
+                    attitudeMode = mode?.ToString(),
+                    modeId = (int?)mode,
+                    attitudeTrackTarget = target?.ToString(),
+                    targetId = (int?)target,
+                    stabilization = vehicle?.IsStabilizationOn() ?? false
+                });
             }
             catch (Exception ex)
             {
@@ -393,34 +395,11 @@ namespace KittenRemoteControl
                     return Json(new { error = "No vehicle controlled" }, 409);
                 }
 
-                var body = request.Body;
-                FlightComputerAttitudeMode mode;
+                var mode = ParseEnumBody<FlightComputerAttitudeMode>(request.Body, "mode");
 
-                // Try to parse as JSON or plain value.
-                if (body.Contains("mode"))
-                {
-                    var json = JsonDocument.Parse(body);
-                    var modeValue = json.RootElement.GetProperty("mode");
-
-                    if (modeValue.ValueKind == JsonValueKind.Number)
-                    {
-                        mode = (FlightComputerAttitudeMode)modeValue.GetInt32();
-                    }
-                    else
-                    {
-                        mode = Enum.Parse<FlightComputerAttitudeMode>(modeValue.GetString()!, true);
-                    }
-                }
-                else if (int.TryParse(body.Trim(), CultureInfo.InvariantCulture, out var numeric))
-                {
-                    mode = (FlightComputerAttitudeMode)numeric;
-                }
-                else
-                {
-                    mode = Enum.Parse<FlightComputerAttitudeMode>(body.Trim(), true);
-                }
-
-                ExecuteControl(request, vehicle, () => vehicle.FlightComputer.AttitudeMode = mode);
+                // Use KSA's enum-selection handler so its flight-computer state is updated
+                // consistently; changing stabilization is a separate control operation.
+                ExecuteControl(request, vehicle, () => vehicle.SetEnum(mode));
                 return Json(new { success = true, attitudeMode = mode.ToString(), modeId = (int)mode });
             }
             catch (Exception ex)
@@ -437,6 +416,114 @@ namespace KittenRemoteControl
                 var values = Enum.GetValues<FlightComputerAttitudeMode>();
                 var modes = names.Select((name, i) => new { name, value = (int)values[i] }).ToArray();
                 return Json(new { modes });
+            }
+            catch (Exception ex)
+            {
+                return Json(new { error = ex.Message }, 500);
+            }
+        }
+
+        private HttpResponse GetAttitudeTrackTarget(HttpRequest request)
+        {
+            try
+            {
+                var vehicle = Program.ControlledVehicle;
+                var target = vehicle?.FlightComputer.AttitudeTrackTarget;
+                return Json(new { attitudeTrackTarget = target?.ToString(), targetId = (int?)target });
+            }
+            catch (Exception ex)
+            {
+                return Json(new { error = ex.Message }, 500);
+            }
+        }
+
+        private HttpResponse GetAttitudeTrackTargets(HttpRequest request)
+        {
+            try
+            {
+                var names = Enum.GetNames<FlightComputerAttitudeTrackTarget>();
+                var values = Enum.GetValues<FlightComputerAttitudeTrackTarget>();
+                var targets = names.Select((name, i) => new { name, value = (int)values[i] }).ToArray();
+                return Json(new { targets });
+            }
+            catch (Exception ex)
+            {
+                return Json(new { error = ex.Message }, 500);
+            }
+        }
+
+        private HttpResponse SetAttitudeTrackTarget(HttpRequest request)
+        {
+            try
+            {
+                var vehicle = Program.ControlledVehicle;
+                if (vehicle == null)
+                    return Json(new { error = "No vehicle controlled" }, 409);
+
+                var target = ParseEnumBody<FlightComputerAttitudeTrackTarget>(request.Body, "target");
+
+                // Match KSA's direction groups to their reference frame, as its UI does.
+                var targetFrame = target switch
+                {
+                    FlightComputerAttitudeTrackTarget.Forward or
+                    FlightComputerAttitudeTrackTarget.Backward or
+                    FlightComputerAttitudeTrackTarget.Up or
+                    FlightComputerAttitudeTrackTarget.Down => VehicleReferenceFrame.EnuBody,
+
+                    FlightComputerAttitudeTrackTarget.Ahead or
+                    FlightComputerAttitudeTrackTarget.Behind or
+                    FlightComputerAttitudeTrackTarget.RadialOut or
+                    FlightComputerAttitudeTrackTarget.RadialIn => VehicleReferenceFrame.Lvlh,
+
+                    FlightComputerAttitudeTrackTarget.Prograde or
+                    FlightComputerAttitudeTrackTarget.Retrograde or
+                    FlightComputerAttitudeTrackTarget.Normal or
+                    FlightComputerAttitudeTrackTarget.AntiNormal or
+                    FlightComputerAttitudeTrackTarget.Outward or
+                    FlightComputerAttitudeTrackTarget.Inward => VehicleReferenceFrame.VlfBody,
+
+                    FlightComputerAttitudeTrackTarget.PositiveDv or
+                    FlightComputerAttitudeTrackTarget.NegativeDv => VehicleReferenceFrame.BurnBody,
+
+                    FlightComputerAttitudeTrackTarget.Toward or
+                    FlightComputerAttitudeTrackTarget.Away or
+                    FlightComputerAttitudeTrackTarget.Antivel or
+                    FlightComputerAttitudeTrackTarget.Align => VehicleReferenceFrame.Dock,
+
+                    _ => (VehicleReferenceFrame?)null
+                };
+                ExecuteControl(request, vehicle, () =>
+                {
+                    // KSA applies flight-computer UI commands through this queue. Direct SetEnum
+                    // changes can be overwritten by the next physics snapshot copied to Vehicle.
+                    if (targetFrame.HasValue)
+                    {
+                        InputEvents.FlightComputerInputBuffer.Add(new InputEvents.FlightComputerInputData
+                        {
+                            Vehicle = vehicle,
+                            EnumValue = targetFrame.Value
+                        });
+                    }
+                    InputEvents.FlightComputerInputBuffer.Add(new InputEvents.FlightComputerInputData
+                    {
+                        Vehicle = vehicle,
+                        EnumValue = target
+                    });
+                });
+                return Json(new { success = true, attitudeTrackTarget = target.ToString(), targetId = (int)target });
+            }
+            catch (Exception ex)
+            {
+                return ControlError(ex);
+            }
+        }
+
+        private HttpResponse GetStabilization(HttpRequest request)
+        {
+            try
+            {
+                var vehicle = Program.ControlledVehicle;
+                return Json(new { stabilization = vehicle?.IsStabilizationOn() ?? false });
             }
             catch (Exception ex)
             {

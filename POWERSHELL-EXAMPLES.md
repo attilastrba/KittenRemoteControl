@@ -184,7 +184,7 @@ Invoke-RestMethod -Uri "http://localhost:8080/control/flightComputer/attitudeMod
 # By ID
 Invoke-RestMethod -Uri "http://localhost:8080/control/flightComputer/attitudeMode" `
     -Method Put `
-    -Body '{"mode":0}' `
+    -Body '{"mode":1}' `
     -ContentType "application/json"
 ```
 

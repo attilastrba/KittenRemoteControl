@@ -519,7 +519,7 @@ Get the current attitude mode of the vehicle's flight computer.
 ```json
 {
   "attitudeMode": "Auto",
-  "modeId": 0
+  "modeId": 1
 }
 ```
 
@@ -535,9 +535,8 @@ List all available flight computer attitude modes.
 ```json
 {
   "modes": [
-    { "name": "Auto", "value": 0 },
-    { "name": "Manual", "value": 1 },
-    { "name": "Hold", "value": 2 }
+    { "name": "Manual", "value": 0 },
+    { "name": "Auto", "value": 1 }
   ]
 }
 ```
@@ -557,14 +556,14 @@ Set the flight computer attitude mode by name or ID.
 }
 ```
 
-**Or:** `{"mode": 0}` or plain value `Auto` or `0`
+**Or:** `{"mode": 1}` or plain value `Auto` or `1` (`0` means `Manual`)
 
 **Success Response:**
 ```json
 {
   "success": true,
   "attitudeMode": "Auto",
-  "modeId": 0
+  "modeId": 1
 }
 ```
 
