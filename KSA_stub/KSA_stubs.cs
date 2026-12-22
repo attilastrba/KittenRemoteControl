@@ -194,4 +194,37 @@ namespace KSA
         TranslateDown = 2048,
         TranslateUp = 4096,
     }
+
+    // Compile-time mirror of the public KSA input queue used by the flight-computer UI.
+    public static class InputEvents
+    {
+        public interface IApplicable
+        {
+            void Apply();
+        }
+
+        public struct TypedBuffer<T> where T : struct, IApplicable
+        {
+            public int Count;
+            public void Add(T data) { }
+        }
+
+        public struct FlightComputerInputData : IApplicable
+        {
+            public Vehicle Vehicle;
+            public bool Toggle;
+            public Enum EnumValue;
+            public SoundReference? Sound;
+
+            public void Apply() { }
+        }
+
+        // Real KSA: public static FIELD of the nested TypedBuffer<FlightComputerInputData> type.
+        public static TypedBuffer<FlightComputerInputData> FlightComputerInputBuffer = new();
+    }
+
+    // The queue event carries a nullable SoundReference even though this endpoint leaves it null.
+    public class SoundReference
+    {
+    }
 }
